@@ -33,6 +33,12 @@ players who got it, with mainspec/offspec counters per player.
   with a **−** button, and guild members not yet in the log with a **+** button.
   Removing a player who has logged items asks for confirmation first; their
   entries are removed with them. Players who left the guild can still be removed.
+- **Shared logs (read-only)**: the keeper presses **Share** in the log table;
+  raid/party members with the addon press **Scan** on the start screen, pick the
+  shared log, and see the live MS/OS table and item details read-only (no edit
+  buttons). Every change the keeper makes is pushed to viewers automatically
+  (chunked addon messages, paced under the chat throttle). Sharing stops with
+  the toggle or on reload; viewers are returned to the scan list.
 - Counters are derived from the entry lists, so removals can never desync them.
 - Everything persists in `AtzeLootLogDB` (SavedVariables).
 
