@@ -1,8 +1,9 @@
 ## Interface: 16001
 ## Title: AtzeLootLog
-## Notes: Logs the loot you pick up.
+## Notes: Raid loot log per player with mainspec/offspec counts.
 ## Author: Atze
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariables: AtzeLootLogDB
 
-AtzeLootLog.lua
+Core.lua
+UI.lua
