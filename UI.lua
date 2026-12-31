@@ -22,15 +22,19 @@ local function ColorText(text, r, g, b)
 	return string.format("|cff%02x%02x%02x%s|r", r * 255, g * 255, b * 255, text)
 end
 
+local GetQualityColor = (C_Item and C_Item.GetItemQualityColor) or GetItemQualityColor
+
 local function QualityColor(quality)
-	if quality and quality >= 0 then
-		local r, g, b = GetItemQualityColor(quality)
-		if r then
+	if quality and quality >= 0 and GetQualityColor then
+		local ok, r, g, b = pcall(GetQualityColor, quality)
+		if ok and r then
 			return r, g, b
 		end
 	end
 	return 1, 1, 1
 end
+
+local BACKDROP = BackdropTemplateMixin and "BackdropTemplate" or nil
 
 local function FindPlayer(log, name)
 	for _, p in ipairs(log.players) do
@@ -52,7 +56,7 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	sf:SetScrollChild(content)
 	content:SetSize(1, 1)
 
-	local slider = CreateFrame("Slider", nil, parent, "BackdropTemplate")
+	local slider = CreateFrame("Slider", nil, parent, BACKDROP)
 	slider:SetWidth(12)
 	slider:SetPoint("TOPLEFT", sf, "TOPRIGHT", 2, 0)
 	slider:SetPoint("BOTTOMLEFT", sf, "BOTTOMRIGHT", 2, 0)
@@ -139,7 +143,7 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	return list
 end
 
-local main = CreateFrame("Frame", "AtzeLootLogFrame", UIParent, "BackdropTemplate")
+local main = CreateFrame("Frame", "AtzeLootLogFrame", UIParent, BACKDROP)
 main:SetSize(600, 460)
 main:SetPoint("CENTER")
 main:SetFrameStrata("DIALOG")
@@ -305,7 +309,7 @@ local function RebuildRoster()
 			rosterSelection[m.name] = true
 		end
 	end
-	if not IsInGuild() then
+	if not ns.IsInGuild() then
 		rosterMsg:SetText("You are not in a guild.")
 		rosterMsg:Show()
 		rosterOk:Disable()
@@ -313,7 +317,7 @@ local function RebuildRoster()
 		rosterMsg:SetText("Loading guild roster...")
 		rosterMsg:Show()
 		rosterOk:Disable()
-		GuildRoster()
+		ns.AskGuildRoster()
 	else
 		rosterMsg:Hide()
 		rosterOk:Enable()
@@ -325,6 +329,7 @@ local function EnterRoster()
 	rosterSelection = {}
 	rosterHeader:SetText('Who should be in "' .. pendingName .. '"?')
 	rosterError:SetText("")
+	ns.AskGuildRoster()
 	RebuildRoster()
 end
 
@@ -512,7 +517,7 @@ local function RefreshDetail()
 end
 
 -- Add-item dialog: MS/OS choice plus itemID entry.
-local dialog = CreateFrame("Frame", nil, main, "BackdropTemplate")
+local dialog = CreateFrame("Frame", nil, main, BACKDROP)
 dialog:SetSize(320, 200)
 dialog:SetPoint("CENTER", main, "CENTER", 0, 30)
 dialog:SetFrameLevel(main:GetFrameLevel() + 20)

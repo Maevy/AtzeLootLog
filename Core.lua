@@ -2,6 +2,57 @@ local addonName, ns = ...
 
 local db
 
+-- WoW: Forever runs the Midnight-era API: some values returned to addons may be
+-- held but not inspected (secret values), and calls can fail. Read defensively.
+local issecret = type(issecretvalue) == "function" and issecretvalue or nil
+
+local function Readable(fn, ...)
+	if type(fn) ~= "function" then
+		return nil
+	end
+	local results = { pcall(fn, ...) }
+	if not results[1] then
+		return nil
+	end
+	if issecret then
+		for i = 2, #results do
+			if issecret(results[i]) then
+				return nil
+			end
+		end
+	end
+	table.remove(results, 1)
+	return results
+end
+
+-- Characters on Forever have a first and a last name, spelled "First Last" or
+-- "First-Last" depending on the API path, possibly with a realm after another
+-- hyphen. Key by the lowercased first two words; display as "First Last".
+local function NameKey(name)
+	if type(name) ~= "string" then
+		return nil
+	end
+	local words = {}
+	for word in string.gmatch(string.lower(name), "[^%s%-]+") do
+		words[#words + 1] = word
+		if #words == 2 then
+			break
+		end
+	end
+	if #words == 0 then
+		return nil
+	end
+	return table.concat(words, " ")
+end
+
+local function DisplayName(name)
+	local first, last = string.match(name, "^([^%s%-]+)[%s%-]+([^%s%-]+)")
+	if first then
+		return first .. " " .. last
+	end
+	return name
+end
+
 local function InitDB()
 	AtzeLootLogDB = AtzeLootLogDB or {}
 	db = AtzeLootLogDB
@@ -96,19 +147,41 @@ function ns.ResolveItem(itemID, callback)
 	end)
 end
 
+function ns.IsInGuild()
+	local answer = Readable(IsInGuild)
+	return answer and answer[1] and true or false
+end
+
+function ns.AskGuildRoster()
+	if C_GuildInfo and type(C_GuildInfo.GuildRoster) == "function" then
+		pcall(C_GuildInfo.GuildRoster)
+	elseif type(GuildRoster) == "function" then
+		pcall(GuildRoster)
+	end
+end
+
 function ns.GetGuildMembers()
 	local members = {}
-	if not IsInGuild() then
+	if not ns.IsInGuild() then
 		return members
 	end
-	for i = 1, GetNumGuildMembers() do
-		local name, _, _, level, _, _, _, _, online, _, class = C_GuildInfo.GetGuildRosterInfo(i)
-		if name then
+	local counts = Readable(GetNumGuildMembers)
+	local total = counts and counts[1]
+	if type(total) ~= "number" then
+		return members
+	end
+	local getInfo = GetGuildRosterInfo or (C_GuildInfo and C_GuildInfo.GetGuildRosterInfo)
+	local seen = {}
+	for i = 1, total do
+		local info = Readable(getInfo, i)
+		local name = info and info[1]
+		local key = type(name) == "string" and NameKey(name) or nil
+		if key and not seen[key] then
+			seen[key] = true
 			members[#members + 1] = {
-				name = Ambiguate(name, "none"),
-				class = class,
-				level = level,
-				online = online,
+				name = DisplayName(name),
+				class = type(info[11]) == "string" and info[11] or nil,
+				level = type(info[4]) == "number" and info[4] or 0,
 			}
 		end
 	end
@@ -121,13 +194,15 @@ end
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("GUILD_ROSTER_UPDATE")
+frame:RegisterEvent("PLAYER_GUILD_UPDATE")
 frame:SetScript("OnEvent", function(_, event)
 	if event == "PLAYER_LOGIN" then
 		InitDB()
+		ns.AskGuildRoster()
 		if ns.OnLogin then
 			ns.OnLogin()
 		end
-	elseif event == "GUILD_ROSTER_UPDATE" then
+	elseif event == "GUILD_ROSTER_UPDATE" or event == "PLAYER_GUILD_UPDATE" then
 		if ns.OnGuildRosterUpdate then
 			ns.OnGuildRosterUpdate()
 		end
@@ -138,6 +213,9 @@ SLASH_ATZELOOTLOG1 = "/atze"
 SLASH_ATZELOOTLOG2 = "/atzelootlog"
 SlashCmdList.ATZELOOTLOG = function()
 	if ns.ToggleWindow then
-		ns.ToggleWindow()
+		local ok, err = pcall(ns.ToggleWindow)
+		if not ok then
+			print("|cff33ff99AtzeLootLog:|r error: " .. tostring(err))
+		end
 	end
 end
