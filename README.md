@@ -1,15 +1,31 @@
 # AtzeLootLog
 
-A World of Warcraft addon that logs the loot you pick up. Currently a working
-skeleton: it captures loot chat messages into SavedVariables and can be toggled
-via slash command. Feature scope is still to be decided.
+A World of Warcraft addon that logs the loot a raid receives, attached to the
+players who got it, with mainspec/offspec counters per player.
 
 ## Target client
 
 - WoW Forever (custom client), flavor `wowf`
 - Client path: `f:\battlenet\hots\WowForever\World of Warcraft\_forever_\`
 - TOC `## Interface: 16001` (matches the other working addons on this client)
-- Modern Lua API (`C_` namespaces, `CreateFrame`, etc.)
+- Modern Lua API (`C_` namespaces, `Item:CreateFromItemID`, `BackdropTemplate`)
+
+## Features (increment 1)
+
+- `/atze` (or `/atzelootlog`) opens the addon window; ESC closes it.
+- **New Loot Log**: name the log (e.g. "Atze guild Log"), then pick which guild
+  members belong to it via a checklist (All/None helpers, everyone checked by
+  default). Multiple logs are supported; the start screen lists them.
+- **Main table**: one row per player with class-colored name, MS count, OS
+  count, and a **+** button.
+- **+ dialog**: choose Mainspec/Offspec, enter an itemID, OK. The matching
+  counter increases immediately.
+- **Detail view**: click a player name to see every item they received —
+  timestamp, item icon/name/quality (resolved from the itemID via the Item
+  API, with item tooltip on hover), and MS/OS tag. A **−** button removes an
+  entry logged by mistake.
+- Counters are derived from the entry lists, so removals can never desync them.
+- Everything persists in `AtzeLootLogDB` (SavedVariables).
 
 ## Dev setup
 
@@ -27,15 +43,18 @@ rmdir "f:\battlenet\hots\WowForever\World of Warcraft\_forever_\Interface\AddOns
 ```
 
 WoW only reads the `.toc` and the files listed in it; `.git` and `.idea` in the
-junction are ignored by the game.
-
-## Current behavior
-
-- On login: initializes `AtzeLootLogDB` (`enabled`, `entries`).
-- `CHAT_MSG_LOOT`: appends `{ time, text }` entries, capped at 500.
-- `/atze` (or `/atzelootlog`): shows status; `/atze on|off` toggles logging.
+junction are ignored by the game. Changes to the `.toc` file list (new/removed
+files) require a full client restart, not just `/reload`.
 
 ## Files
 
 - `AtzeLootLog.toc` — addon metadata and load list
-- `AtzeLootLog.lua` — core (event frame, DB init, loot capture, slash command)
+- `Core.lua` — SavedVariables model, log/entry CRUD, guild roster access, item
+  resolution, events, slash command
+- `UI.lua` — window and views (home, create, roster, log table, player detail)
+  plus the add-item dialog; dependency-free, scroll lists with row recycling
+
+## Branch workflow
+
+`main` + `develop`, feature branches off `develop`
+(e.g. `feature/loot-log-increment-1`). Remote: `github.com/Maevy/AtzeLootLog`.

@@ -1,0 +1,660 @@
+local addonName, ns = ...
+
+local ROW_H = 24
+local DETAIL_ROW_H = 28
+local LOG_ROW_H = 32
+
+local currentLogId, currentPlayer, pendingName
+local rosterSelection = {}
+local rosterMembers = {}
+
+local ShowView, OpenAddDialog
+
+local function ClassColor(class)
+	local c = class and RAID_CLASS_COLORS[class]
+	if c then
+		return c.r, c.g, c.b
+	end
+	return 1, 1, 1
+end
+
+local function ColorText(text, r, g, b)
+	return string.format("|cff%02x%02x%02x%s|r", r * 255, g * 255, b * 255, text)
+end
+
+local function QualityColor(quality)
+	if quality and quality >= 0 then
+		local r, g, b = GetItemQualityColor(quality)
+		if r then
+			return r, g, b
+		end
+	end
+	return 1, 1, 1
+end
+
+local function FindPlayer(log, name)
+	for _, p in ipairs(log.players) do
+		if p.name == name then
+			return p
+		end
+	end
+end
+
+-- Scroll list with row recycling: initRow builds a row's widgets once,
+-- updateRow binds data[index] to a visible slot on every refresh.
+local function CreateScrollList(parent, rowHeight, initRow, updateRow)
+	local list = {}
+	local data = {}
+	local rows = {}
+
+	local sf = CreateFrame("ScrollFrame", nil, parent)
+	local content = CreateFrame("Frame", nil, sf)
+	sf:SetScrollChild(content)
+	content:SetSize(1, 1)
+
+	local slider = CreateFrame("Slider", nil, parent, "BackdropTemplate")
+	slider:SetWidth(12)
+	slider:SetPoint("TOPLEFT", sf, "TOPRIGHT", 2, 0)
+	slider:SetPoint("BOTTOMLEFT", sf, "BOTTOMRIGHT", 2, 0)
+	slider:SetOrientation("VERTICAL")
+	slider:SetMinMaxValues(0, 0)
+	slider:SetValueStep(1)
+	slider:SetObeyStepOnDrag(true)
+	local track = slider:CreateTexture(nil, "BACKGROUND")
+	track:SetAllPoints()
+	track:SetColorTexture(0, 0, 0, 0.4)
+	local thumb = slider:CreateTexture(nil, "OVERLAY")
+	thumb:SetSize(12, 24)
+	thumb:SetColorTexture(0.5, 0.5, 0.5, 0.9)
+	slider:SetThumbTexture(thumb)
+	slider:Hide()
+
+	local function Refresh()
+		local height = sf:GetHeight()
+		local width = sf:GetWidth()
+		if height <= 0 or width <= 0 then
+			return
+		end
+		content:SetWidth(width)
+		local totalHeight = #data * rowHeight
+		content:SetHeight(math.max(totalHeight, height))
+		local maxOffset = math.max(0, totalHeight - height)
+		local offset = math.min(sf:GetVerticalScroll(), maxOffset)
+		sf:SetVerticalScroll(offset)
+		slider:SetMinMaxValues(0, maxOffset)
+		slider:SetValue(offset)
+		slider:SetShown(maxOffset > 0)
+
+		local first = math.floor(offset / rowHeight)
+		local visible = math.floor(height / rowHeight) + 2
+		for slot = 1, visible do
+			local index = first + slot
+			local row = rows[slot]
+			if not row then
+				row = initRow(content)
+				rows[slot] = row
+			end
+			row:SetSize(width, rowHeight)
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(index - 1) * rowHeight)
+			local entry = data[index]
+			if entry then
+				row.index = index
+				row.entry = entry
+				updateRow(row, entry, index)
+				row:Show()
+			else
+				row:Hide()
+			end
+		end
+		for slot = visible + 1, #rows do
+			rows[slot]:Hide()
+		end
+	end
+
+	slider:SetScript("OnValueChanged", function(_, value)
+		sf:SetVerticalScroll(value)
+		Refresh()
+	end)
+
+	sf:EnableMouseWheel(true)
+	sf:SetScript("OnMouseWheel", function(_, delta)
+		local maxOffset = math.max(0, #data * rowHeight - sf:GetHeight())
+		local offset = math.max(0, math.min(maxOffset, sf:GetVerticalScroll() - delta * rowHeight * 3))
+		sf:SetVerticalScroll(offset)
+		slider:SetValue(offset)
+		Refresh()
+	end)
+	sf:SetScript("OnSizeChanged", Refresh)
+
+	function list.SetData(newData)
+		data = newData or {}
+		sf:SetVerticalScroll(0)
+		Refresh()
+	end
+	function list.Refresh()
+		Refresh()
+	end
+	list.frame = sf
+	return list
+end
+
+local main = CreateFrame("Frame", "AtzeLootLogFrame", UIParent, "BackdropTemplate")
+main:SetSize(600, 460)
+main:SetPoint("CENTER")
+main:SetFrameStrata("DIALOG")
+main:SetMovable(true)
+main:EnableMouse(true)
+main:RegisterForDrag("LeftButton")
+main:SetScript("OnDragStart", main.StartMoving)
+main:SetScript("OnDragStop", main.StopMovingOrSizing)
+main:SetBackdrop({
+	bgFile = "Interface/DialogFrame/UI-DialogBox-Background",
+	edgeFile = "Interface/DialogFrame/UI-DialogBox-Border",
+	tile = true, tileSize = 32, edgeSize = 32,
+	insets = { left = 8, right = 8, top = 8, bottom = 8 },
+})
+main:Hide()
+tinsert(UISpecialFrames, "AtzeLootLogFrame")
+
+local title = main:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+title:SetPoint("TOP", 0, -14)
+
+local close = CreateFrame("Button", nil, main, "UIPanelCloseButton")
+close:SetPoint("TOPRIGHT", -4, -4)
+
+local function NewView()
+	local v = CreateFrame("Frame", nil, main)
+	v:SetPoint("TOPLEFT", 18, -40)
+	v:SetPoint("BOTTOMRIGHT", -18, 16)
+	v:Hide()
+	return v
+end
+
+-- Home: list of existing logs plus the create button.
+local home = NewView()
+local homeHint = home:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+homeHint:SetPoint("CENTER", 0, 20)
+homeHint:SetJustifyH("CENTER")
+homeHint:SetText("No loot logs yet.\nCreate one to start tracking your raid's loot.")
+
+local homeList = CreateScrollList(home, LOG_ROW_H,
+	function(content)
+		local row = CreateFrame("Button", nil, content)
+		row:SetHighlightTexture("Interface/QuestUI/UI-QuestTitleHighlight")
+		row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		row.name:SetPoint("TOPLEFT", 6, -4)
+		row.meta = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		row.meta:SetPoint("BOTTOMLEFT", 6, 4)
+		row:SetScript("OnClick", function(self)
+			currentLogId = self.entry.id
+			ShowView("log")
+		end)
+		return row
+	end,
+	function(row, entry)
+		local log = entry.log
+		row.name:SetText(log.name)
+		local total = 0
+		for _, p in ipairs(log.players) do
+			local ms, os = ns.GetCounts(log, p.name)
+			total = total + ms + os
+		end
+		row.meta:SetText(string.format("%s   -   %d players   -   %d items",
+			date("%d.%m.%Y", log.createdAt), #log.players, total))
+	end)
+homeList.frame:SetPoint("TOPLEFT", 0, -6)
+homeList.frame:SetPoint("BOTTOMRIGHT", 0, -44)
+
+local newLogBtn = CreateFrame("Button", nil, home, "UIPanelButtonTemplate")
+newLogBtn:SetSize(160, 26)
+newLogBtn:SetPoint("BOTTOM", 0, 8)
+newLogBtn:SetText("New Loot Log")
+newLogBtn:SetScript("OnClick", function()
+	ShowView("create")
+end)
+
+-- Create: name the new log.
+local create = NewView()
+local createLabel = create:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+createLabel:SetPoint("TOP", 0, -40)
+createLabel:SetText("Name your loot log:")
+local createEdit = CreateFrame("EditBox", nil, create, "InputBoxTemplate")
+createEdit:SetSize(320, 28)
+createEdit:SetPoint("TOP", 0, -70)
+createEdit:SetAutoFocus(false)
+createEdit:SetMaxLetters(48)
+local createError = create:CreateFontString(nil, "OVERLAY", "GameFontRed")
+createError:SetPoint("TOP", 0, -105)
+local createOk = CreateFrame("Button", nil, create, "UIPanelButtonTemplate")
+createOk:SetSize(120, 26)
+createOk:SetPoint("BOTTOM", -70, 16)
+createOk:SetText("OK")
+local createCancel = CreateFrame("Button", nil, create, "UIPanelButtonTemplate")
+createCancel:SetSize(120, 26)
+createCancel:SetPoint("BOTTOM", 70, 16)
+createCancel:SetText("Cancel")
+
+local function CreateOk()
+	local name = strtrim(createEdit:GetText())
+	if name == "" then
+		createError:SetText("Please enter a name.")
+		return
+	end
+	pendingName = name
+	ShowView("roster")
+end
+createOk:SetScript("OnClick", CreateOk)
+createEdit:SetScript("OnEnterPressed", CreateOk)
+createCancel:SetScript("OnClick", function()
+	ShowView("home")
+end)
+
+-- Roster: pick the guild members for the new log.
+local roster = NewView()
+local rosterHeader = roster:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+rosterHeader:SetPoint("TOPLEFT", 0, -4)
+local rosterNone = CreateFrame("Button", nil, roster, "UIPanelButtonTemplate")
+rosterNone:SetSize(70, 22)
+rosterNone:SetPoint("TOPRIGHT", 0, 0)
+rosterNone:SetText("None")
+local rosterAll = CreateFrame("Button", nil, roster, "UIPanelButtonTemplate")
+rosterAll:SetSize(70, 22)
+rosterAll:SetPoint("RIGHT", rosterNone, "LEFT", -6, 0)
+rosterAll:SetText("All")
+local rosterMsg = roster:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+rosterMsg:SetPoint("CENTER", 0, 20)
+
+local rosterList = CreateScrollList(roster, ROW_H,
+	function(content)
+		local row = CreateFrame("Frame", nil, content)
+		row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+		row.check:SetSize(24, 24)
+		row.check:SetPoint("LEFT", 0, 0)
+		row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		row.label:SetPoint("LEFT", row.check, "RIGHT", 4, 0)
+		row.check:SetScript("OnClick", function(self)
+			local member = self:GetParent().entry
+			rosterSelection[member.name] = self:GetChecked()
+		end)
+		return row
+	end,
+	function(row, entry)
+		row.check:SetChecked(rosterSelection[entry.name] and true or false)
+		local r, g, b = ClassColor(entry.class)
+		row.label:SetText(ColorText(entry.name, r, g, b) .. "  (" .. entry.level .. ")")
+	end)
+rosterList.frame:SetPoint("TOPLEFT", 0, -30)
+rosterList.frame:SetPoint("BOTTOMRIGHT", 0, -44)
+
+local rosterError = roster:CreateFontString(nil, "OVERLAY", "GameFontRed")
+rosterError:SetPoint("BOTTOMLEFT", 0, 22)
+local rosterOk = CreateFrame("Button", nil, roster, "UIPanelButtonTemplate")
+rosterOk:SetSize(100, 26)
+rosterOk:SetPoint("BOTTOMRIGHT", 0, 10)
+rosterOk:SetText("OK")
+local rosterCancel = CreateFrame("Button", nil, roster, "UIPanelButtonTemplate")
+rosterCancel:SetSize(100, 26)
+rosterCancel:SetPoint("RIGHT", rosterOk, "LEFT", -8, 0)
+rosterCancel:SetText("Cancel")
+
+local function RebuildRoster()
+	rosterMembers = ns.GetGuildMembers()
+	for _, m in ipairs(rosterMembers) do
+		if rosterSelection[m.name] == nil then
+			rosterSelection[m.name] = true
+		end
+	end
+	if not IsInGuild() then
+		rosterMsg:SetText("You are not in a guild.")
+		rosterMsg:Show()
+		rosterOk:Disable()
+	elseif #rosterMembers == 0 then
+		rosterMsg:SetText("Loading guild roster...")
+		rosterMsg:Show()
+		rosterOk:Disable()
+		GuildRoster()
+	else
+		rosterMsg:Hide()
+		rosterOk:Enable()
+	end
+	rosterList.SetData(rosterMembers)
+end
+
+local function EnterRoster()
+	rosterSelection = {}
+	rosterHeader:SetText('Who should be in "' .. pendingName .. '"?')
+	rosterError:SetText("")
+	RebuildRoster()
+end
+
+rosterAll:SetScript("OnClick", function()
+	for _, m in ipairs(rosterMembers) do
+		rosterSelection[m.name] = true
+	end
+	rosterList.Refresh()
+end)
+rosterNone:SetScript("OnClick", function()
+	for _, m in ipairs(rosterMembers) do
+		rosterSelection[m.name] = false
+	end
+	rosterList.Refresh()
+end)
+rosterOk:SetScript("OnClick", function()
+	local chosen = {}
+	for _, m in ipairs(rosterMembers) do
+		if rosterSelection[m.name] then
+			chosen[#chosen + 1] = m
+		end
+	end
+	if #chosen == 0 then
+		rosterError:SetText("Select at least one member.")
+		return
+	end
+	currentLogId = ns.CreateLog(pendingName, chosen)
+	ShowView("log")
+end)
+rosterCancel:SetScript("OnClick", function()
+	ShowView("home")
+end)
+
+-- Log: the main table with MS/OS counters and the + button.
+local logView = NewView()
+local logTitle = logView:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+logTitle:SetPoint("TOPLEFT", 0, -4)
+local logBack = CreateFrame("Button", nil, logView, "UIPanelButtonTemplate")
+logBack:SetSize(90, 22)
+logBack:SetPoint("TOPRIGHT", 0, 0)
+logBack:SetText("Back")
+logBack:SetScript("OnClick", function()
+	ShowView("home")
+end)
+local colPlayer = logView:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+colPlayer:SetPoint("TOPLEFT", 6, -30)
+colPlayer:SetText("Player")
+local colMS = logView:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+colMS:SetPoint("TOPLEFT", 336, -30)
+colMS:SetText("MS")
+local colOS = logView:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+colOS:SetPoint("TOPLEFT", 390, -30)
+colOS:SetText("OS")
+
+local logList = CreateScrollList(logView, ROW_H,
+	function(content)
+		local row = CreateFrame("Frame", nil, content)
+		row.nameBtn = CreateFrame("Button", nil, row)
+		row.nameBtn:SetPoint("TOPLEFT", 0, 0)
+		row.nameBtn:SetPoint("BOTTOMLEFT", 0, 0)
+		row.nameBtn:SetWidth(300)
+		row.nameBtn:SetHighlightTexture("Interface/QuestUI/UI-QuestTitleHighlight")
+		row.name = row.nameBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		row.name:SetPoint("LEFT", 6, 0)
+		row.nameBtn:SetScript("OnClick", function(self)
+			currentPlayer = self:GetParent().entry.name
+			ShowView("detail")
+		end)
+		row.ms = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		row.ms:SetPoint("LEFT", 336, 0)
+		row.os = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		row.os:SetPoint("LEFT", 390, 0)
+		row.plus = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+		row.plus:SetSize(26, 20)
+		row.plus:SetPoint("RIGHT", -4, 0)
+		row.plus:SetText("+")
+		row.plus:SetScript("OnClick", function(self)
+			OpenAddDialog(self:GetParent().entry.name)
+		end)
+		return row
+	end,
+	function(row, entry)
+		local log = ns.GetLog(currentLogId)
+		local r, g, b = ClassColor(entry.class)
+		row.name:SetText(ColorText(entry.name, r, g, b))
+		local ms, os = ns.GetCounts(log, entry.name)
+		row.ms:SetText(ms)
+		row.os:SetText(os)
+	end)
+logList.frame:SetPoint("TOPLEFT", 0, -46)
+logList.frame:SetPoint("BOTTOMRIGHT", 0, -10)
+
+local function RefreshLogView()
+	local log = ns.GetLog(currentLogId)
+	if not log then
+		ShowView("home")
+		return
+	end
+	logTitle:SetText(log.name)
+	logList.SetData(log.players)
+end
+
+-- Detail: one player's items with timestamps and the - button.
+local detail = NewView()
+local detailTitle = detail:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+detailTitle:SetPoint("TOPLEFT", 0, -4)
+local detailBack = CreateFrame("Button", nil, detail, "UIPanelButtonTemplate")
+detailBack:SetSize(90, 22)
+detailBack:SetPoint("TOPRIGHT", 0, 0)
+detailBack:SetText("Back")
+detailBack:SetScript("OnClick", function()
+	ShowView("log")
+end)
+local detailEmpty = detail:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+detailEmpty:SetPoint("CENTER", 0, 20)
+detailEmpty:SetText("No items logged for this player yet.")
+
+local detailList = CreateScrollList(detail, DETAIL_ROW_H,
+	function(content)
+		local row = CreateFrame("Frame", nil, content)
+		row:EnableMouse(true)
+		row.icon = row:CreateTexture(nil, "ARTWORK")
+		row.icon:SetSize(22, 22)
+		row.icon:SetPoint("LEFT", 2, 0)
+		row.item = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		row.item:SetPoint("LEFT", 32, 0)
+		row.item:SetWidth(250)
+		row.item:SetJustifyH("LEFT")
+		row.item:SetWordWrap(false)
+		row.spec = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		row.spec:SetPoint("LEFT", 292, 0)
+		row.when = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		row.when:SetPoint("LEFT", 330, 0)
+		row.minus = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+		row.minus:SetSize(26, 20)
+		row.minus:SetPoint("RIGHT", -4, 0)
+		row.minus:SetText("-")
+		row.minus:SetScript("OnClick", function(self)
+			local r = self:GetParent()
+			local log = ns.GetLog(currentLogId)
+			ns.RemoveEntry(log, currentPlayer, r.index)
+			local entries = ns.GetEntries(log, currentPlayer)
+			detailEmpty:SetShown(#entries == 0)
+			detailList.Refresh()
+		end)
+		row:SetScript("OnEnter", function(self)
+			if self.entry then
+				GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+				GameTooltip:SetHyperlink("item:" .. self.entry.itemID)
+				GameTooltip:Show()
+			end
+		end)
+		row:SetScript("OnLeave", function()
+			GameTooltip:Hide()
+		end)
+		return row
+	end,
+	function(row, entry)
+		row.icon:SetTexture(entry.icon or "Interface/Icons/INV_Misc_QuestionMark")
+		local name = entry.itemName or ("Item #" .. entry.itemID)
+		local r, g, b = QualityColor(entry.quality)
+		row.item:SetText(ColorText(name, r, g, b))
+		if entry.spec == "MS" then
+			row.spec:SetText(ColorText("MS", 0.3, 1, 0.3))
+		else
+			row.spec:SetText(ColorText("OS", 0.7, 0.7, 0.7))
+		end
+		row.when:SetText(date("%d.%m.%y %H:%M", entry.time))
+	end)
+detailList.frame:SetPoint("TOPLEFT", 0, -30)
+detailList.frame:SetPoint("BOTTOMRIGHT", 0, -10)
+
+local function RefreshDetail()
+	local log = ns.GetLog(currentLogId)
+	if not log then
+		ShowView("home")
+		return
+	end
+	local p = FindPlayer(log, currentPlayer)
+	local r, g, b = ClassColor(p and p.class)
+	detailTitle:SetText(ColorText(currentPlayer, r, g, b) .. "  -  " .. log.name)
+	local entries = ns.GetEntries(log, currentPlayer)
+	detailEmpty:SetShown(#entries == 0)
+	detailList.SetData(entries)
+end
+
+-- Add-item dialog: MS/OS choice plus itemID entry.
+local dialog = CreateFrame("Frame", nil, main, "BackdropTemplate")
+dialog:SetSize(320, 200)
+dialog:SetPoint("CENTER", main, "CENTER", 0, 30)
+dialog:SetFrameLevel(main:GetFrameLevel() + 20)
+dialog:SetBackdrop({
+	bgFile = "Interface/DialogFrame/UI-DialogBox-Background",
+	edgeFile = "Interface/DialogFrame/UI-DialogBox-Border",
+	tile = true, tileSize = 32, edgeSize = 24,
+	insets = { left = 6, right = 6, top = 6, bottom = 6 },
+})
+dialog:Hide()
+local dialogTitle = dialog:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+dialogTitle:SetPoint("TOP", 0, -14)
+
+local msCheck = CreateFrame("CheckButton", nil, dialog, "UICheckButtonTemplate")
+msCheck:SetSize(24, 24)
+msCheck:SetPoint("TOPLEFT", 30, -44)
+local msLabel = dialog:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+msLabel:SetPoint("LEFT", msCheck, "RIGHT", 2, 0)
+msLabel:SetText("Mainspec")
+local osCheck = CreateFrame("CheckButton", nil, dialog, "UICheckButtonTemplate")
+osCheck:SetSize(24, 24)
+osCheck:SetPoint("TOPLEFT", 170, -44)
+local osLabel = dialog:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+osLabel:SetPoint("LEFT", osCheck, "RIGHT", 2, 0)
+osLabel:SetText("Offspec")
+msCheck:SetScript("OnClick", function(self)
+	if self:GetChecked() then
+		osCheck:SetChecked(false)
+	else
+		self:SetChecked(true)
+	end
+end)
+osCheck:SetScript("OnClick", function(self)
+	if self:GetChecked() then
+		msCheck:SetChecked(false)
+	else
+		self:SetChecked(true)
+	end
+end)
+
+local itemLabel = dialog:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+itemLabel:SetPoint("TOPLEFT", 30, -88)
+itemLabel:SetText("Item ID:")
+local itemEdit = CreateFrame("EditBox", nil, dialog, "InputBoxTemplate")
+itemEdit:SetSize(170, 24)
+itemEdit:SetPoint("TOPLEFT", 100, -84)
+itemEdit:SetAutoFocus(false)
+itemEdit:SetNumeric(true)
+itemEdit:SetMaxLetters(9)
+local dialogError = dialog:CreateFontString(nil, "OVERLAY", "GameFontRed")
+dialogError:SetPoint("TOP", 0, -118)
+local dialogOk = CreateFrame("Button", nil, dialog, "UIPanelButtonTemplate")
+dialogOk:SetSize(100, 24)
+dialogOk:SetPoint("BOTTOM", -60, 16)
+dialogOk:SetText("OK")
+local dialogCancel = CreateFrame("Button", nil, dialog, "UIPanelButtonTemplate")
+dialogCancel:SetSize(100, 24)
+dialogCancel:SetPoint("BOTTOM", 60, 16)
+dialogCancel:SetText("Cancel")
+
+local dialogPlayer
+
+OpenAddDialog = function(playerName)
+	dialogPlayer = playerName
+	dialogTitle:SetText("Add item - " .. playerName)
+	msCheck:SetChecked(true)
+	osCheck:SetChecked(false)
+	itemEdit:SetText("")
+	dialogError:SetText("")
+	dialog:Show()
+	itemEdit:SetFocus()
+end
+
+local function DialogOk()
+	local itemID = tonumber(itemEdit:GetText())
+	if not itemID or itemID <= 0 then
+		dialogError:SetText("Enter a valid item ID.")
+		return
+	end
+	local log = ns.GetLog(currentLogId)
+	local spec = msCheck:GetChecked() and "MS" or "OS"
+	ns.AddEntry(log, dialogPlayer, itemID, spec)
+	dialog:Hide()
+	logList.Refresh()
+end
+dialogOk:SetScript("OnClick", DialogOk)
+itemEdit:SetScript("OnEnterPressed", DialogOk)
+dialogCancel:SetScript("OnClick", function()
+	dialog:Hide()
+end)
+
+local views = {
+	home = home,
+	create = create,
+	roster = roster,
+	log = logView,
+	detail = detail,
+}
+
+ShowView = function(name)
+	for _, v in pairs(views) do
+		v:Hide()
+	end
+	dialog:Hide()
+	views[name]:Show()
+	title:SetText("AtzeLootLog")
+	if name == "home" then
+		local logs = ns.GetLogs()
+		homeHint:SetShown(#logs == 0)
+		homeList.SetData(logs)
+	elseif name == "create" then
+		title:SetText("New Loot Log")
+		createEdit:SetText("")
+		createError:SetText("")
+		createEdit:SetFocus()
+	elseif name == "roster" then
+		title:SetText("New Loot Log")
+		EnterRoster()
+	elseif name == "log" then
+		RefreshLogView()
+	elseif name == "detail" then
+		RefreshDetail()
+	end
+end
+
+ns.ToggleWindow = function()
+	if main:IsShown() then
+		main:Hide()
+	else
+		main:Show()
+		ShowView("home")
+	end
+end
+
+ns.OnGuildRosterUpdate = function()
+	if roster:IsShown() then
+		RebuildRoster()
+	end
+end
+
+ns.OnItemResolved = function()
+	if detail:IsShown() then
+		detailList.Refresh()
+	end
+end
