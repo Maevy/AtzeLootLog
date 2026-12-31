@@ -52,6 +52,9 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	local rows = {}
 
 	local sf = CreateFrame("ScrollFrame", nil, parent)
+	-- Without explicit clipping, rows render past the viewport and cover the
+	-- buttons below it (EllesmereUI's scroll panels set this too).
+	sf:SetClipsChildren(true)
 	local content = CreateFrame("Frame", nil, sf)
 	sf:SetScrollChild(content)
 	content:SetSize(1, 1)
@@ -424,6 +427,7 @@ logList.frame:SetPoint("BOTTOMRIGHT", 0, -44)
 
 local manageBtn = CreateFrame("Button", nil, logView, "UIPanelButtonTemplate")
 manageBtn:SetSize(140, 26)
+manageBtn:SetFrameLevel(logView:GetFrameLevel() + 5)
 manageBtn:SetPoint("BOTTOMLEFT", 0, 8)
 manageBtn:SetText("Manage Players")
 manageBtn:SetScript("OnClick", function()
