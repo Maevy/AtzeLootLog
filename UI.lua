@@ -467,7 +467,10 @@ local detailEmpty = detail:CreateFontString(nil, "OVERLAY", "GameFontDisable")
 detailEmpty:SetPoint("CENTER", 0, 20)
 detailEmpty:SetText("No items logged for this player yet.")
 
-local detailList = CreateScrollList(detail, DETAIL_ROW_H,
+-- Forward-declared so the row handlers below capture the local as an upvalue;
+-- inside its own initializer `detailList` would resolve to a nil global.
+local detailList
+detailList = CreateScrollList(detail, DETAIL_ROW_H,
 	function(content)
 		local row = CreateFrame("Frame", nil, content)
 		row:EnableMouse(true)
