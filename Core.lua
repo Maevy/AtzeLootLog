@@ -146,6 +146,13 @@ function ns.GetLog(logId)
 	return db.logs[logId]
 end
 
+function ns.DeleteLog(logId)
+	if sharingLogId == logId then
+		ns.SetSharing(nil)
+	end
+	db.logs[logId] = nil
+end
+
 function ns.CreateLog(name, members)
 	local id = db.nextLogId
 	db.nextLogId = id + 1

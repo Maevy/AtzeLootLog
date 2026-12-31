@@ -16,6 +16,9 @@ players who got it, with mainspec/offspec counters per player.
 - **New Loot Log**: name the log (e.g. "Atze guild Log"), then pick which guild
   members belong to it via a checklist (All/None helpers, everyone checked by
   default). Multiple logs are supported; the start screen lists them.
+- **Delete log**: a **−** button on each log row on the start screen. Asks for
+  confirmation (shows how many players and items will be removed), then deletes
+  the log. If the log was being shared, viewers are returned to their scan list.
 - **Main table**: one row per player with class-colored name, MS count, OS
   count, and a **+** button.
 - **+ dialog**: pick a player from the dropdown, choose Mainspec/Offspec, enter

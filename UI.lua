@@ -9,7 +9,7 @@ local rosterSelection = {}
 local rosterMembers = {}
 local remoteKeeper, pendingRequest
 
-local ShowView, OpenAddDialog, UpdateShareButton
+local ShowView, OpenAddDialog, UpdateShareButton, AskDeleteLog
 
 local function ClassColor(class)
 	local c = class and RAID_CLASS_COLORS[class]
@@ -193,15 +193,26 @@ homeHint:SetText("No loot logs yet.\nCreate one to start tracking your raid's lo
 
 local homeList = CreateScrollList(home, LOG_ROW_H,
 	function(content)
-		local row = CreateFrame("Button", nil, content)
-		row:SetHighlightTexture("Interface/QuestUI/UI-QuestTitleHighlight")
-		row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		local row = CreateFrame("Frame", nil, content)
+		row.nameBtn = CreateFrame("Button", nil, row)
+		row.nameBtn:SetPoint("TOPLEFT", 0, 0)
+		row.nameBtn:SetPoint("BOTTOMRIGHT", -34, 0)
+		row.nameBtn:SetHighlightTexture("Interface/QuestUI/UI-QuestTitleHighlight")
+		row.name = row.nameBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 		row.name:SetPoint("TOPLEFT", 6, -4)
-		row.meta = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		row.meta = row.nameBtn:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 		row.meta:SetPoint("BOTTOMLEFT", 6, 4)
-		row:SetScript("OnClick", function(self)
-			currentLogId = self.entry.id
+		row.nameBtn:SetScript("OnClick", function(self)
+			currentLogId = self:GetParent().entry.id
+			remoteKeeper = nil
 			ShowView("log")
+		end)
+		row.del = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+		row.del:SetSize(26, 20)
+		row.del:SetPoint("RIGHT", -4, 0)
+		row.del:SetText("-")
+		row.del:SetScript("OnClick", function(self)
+			AskDeleteLog(self:GetParent().entry)
 		end)
 		return row
 	end,
@@ -949,22 +960,44 @@ confirmCancel:SetSize(100, 24)
 confirmCancel:SetPoint("BOTTOM", 60, 16)
 confirmCancel:SetText("Cancel")
 
-local confirmPlayer
+local confirmAction
 
 AskRemovePlayer = function(playerName, total)
-	confirmPlayer = playerName
 	local items = total == 1 and "1 logged item" or (total .. " logged items")
 	confirmText:SetText("Remove " .. playerName .. " from this log?\n" .. items .. " will be removed too.")
+	confirmAction = function()
+		local log = ns.GetLog(currentLogId)
+		if log then
+			ns.RemovePlayer(log, playerName)
+		end
+		RebuildManage()
+	end
+	confirm:Show()
+end
+
+AskDeleteLog = function(entry)
+	local log = entry.log
+	local total = 0
+	for _, p in ipairs(log.players) do
+		local ms, os = ns.GetCounts(log, p.name)
+		total = total + ms + os
+	end
+	confirmText:SetText('Delete loot log "' .. log.name .. '"?\n' .. #log.players .. " players and " .. total .. " logged items will be removed.")
+	confirmAction = function()
+		ns.DeleteLog(entry.id)
+		if currentLogId == entry.id then
+			currentLogId = nil
+		end
+		ShowView("home")
+	end
 	confirm:Show()
 end
 
 confirmOk:SetScript("OnClick", function()
-	local log = ns.GetLog(currentLogId)
-	if log then
-		ns.RemovePlayer(log, confirmPlayer)
-	end
 	confirm:Hide()
-	RebuildManage()
+	if confirmAction then
+		confirmAction()
+	end
 end)
 confirmCancel:SetScript("OnClick", function()
 	confirm:Hide()
