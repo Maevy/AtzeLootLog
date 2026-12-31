@@ -69,11 +69,11 @@ local lootStats = { seen = 0, secret = 0, stored = 0 }
 
 local function OnLootMessage(text, who, guid)
 	lootStats.seen = lootStats.seen + 1
-	if ns.IsSecret(text) or ns.IsSecret(who) or ns.IsSecret(guid) then
+	-- Only the text must be readable. who/guid can be secret on this client;
+	-- the MythicTimer records loot with a nil guid the same way. Rejecting the
+	-- whole line on a secret guid left the buffer empty.
+	if type(text) ~= "string" or ns.IsSecret(text) then
 		lootStats.secret = lootStats.secret + 1
-		return
-	end
-	if type(text) ~= "string" then
 		return
 	end
 	local link = text:match("|H(item:[^|]+)|h")
@@ -81,11 +81,13 @@ local function OnLootMessage(text, who, guid)
 	if not itemID then
 		return
 	end
+	local readableWho = type(who) == "string" and not ns.IsSecret(who)
+	local readableGuid = type(guid) == "string" and not ns.IsSecret(guid)
 	recentLoot[#recentLoot + 1] = {
 		time = GetTime(),
 		itemID = itemID,
-		name = type(who) == "string" and DisplayName(who) or nil,
-		guid = type(guid) == "string" and guid or nil,
+		name = readableWho and DisplayName(who) or nil,
+		guid = readableGuid and guid or nil,
 	}
 	lootStats.stored = lootStats.stored + 1
 	if #recentLoot > RECENT_LOOT_MAX then
