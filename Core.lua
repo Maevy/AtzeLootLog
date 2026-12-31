@@ -61,12 +61,16 @@ function ns.IsSecret(value)
 end
 
 -- Recent loot chat lines, so an Alt-clicked item link can be matched to its
--- looter. Chat arguments can be secret on this client; those lines are skipped.
+-- looter. Persisted in SavedVariables so matches survive /reload. Chat
+-- arguments can be secret on this client; those lines are skipped.
 local recentLoot = {}
 local RECENT_LOOT_MAX = 30
+local lootStats = { seen = 0, secret = 0, stored = 0 }
 
 local function OnLootMessage(text, who, guid)
+	lootStats.seen = lootStats.seen + 1
 	if ns.IsSecret(text) or ns.IsSecret(who) or ns.IsSecret(guid) then
+		lootStats.secret = lootStats.secret + 1
 		return
 	end
 	if type(text) ~= "string" then
@@ -83,18 +87,34 @@ local function OnLootMessage(text, who, guid)
 		name = type(who) == "string" and DisplayName(who) or nil,
 		guid = type(guid) == "string" and guid or nil,
 	}
+	lootStats.stored = lootStats.stored + 1
 	if #recentLoot > RECENT_LOOT_MAX then
 		table.remove(recentLoot, 1)
 	end
 end
 
 function ns.FindRecentLoot(itemID)
+	local fallback
 	for i = #recentLoot, 1, -1 do
-		if recentLoot[i].itemID == itemID then
-			return recentLoot[i]
+		local e = recentLoot[i]
+		if e.itemID == itemID then
+			if e.name then
+				return e
+			end
+			fallback = fallback or e
 		end
 	end
-	return nil
+	return fallback
+end
+
+function ns.DebugInfo()
+	local last = {}
+	for i = math.max(1, #recentLoot - 2), #recentLoot do
+		local e = recentLoot[i]
+		last[#last + 1] = string.format("%d=%s", e.itemID, e.name or "?")
+	end
+	return string.format("loot lines seen=%d secret=%d stored=%d buffer=%d [%s]",
+		lootStats.seen, lootStats.secret, lootStats.stored, #recentLoot, table.concat(last, ", "))
 end
 
 local function InitDB()
@@ -102,6 +122,8 @@ local function InitDB()
 	db = AtzeLootLogDB
 	db.logs = db.logs or {}
 	db.nextLogId = db.nextLogId or 1
+	db.recentLoot = db.recentLoot or {}
+	recentLoot = db.recentLoot
 	-- Fields from the pre-0.2 skeleton, no longer used.
 	db.enabled = nil
 	db.entries = nil
@@ -284,7 +306,13 @@ end)
 
 SLASH_ATZELOOTLOG1 = "/atze"
 SLASH_ATZELOOTLOG2 = "/atzelootlog"
-SlashCmdList.ATZELOOTLOG = function()
+SlashCmdList.ATZELOOTLOG = function(msg)
+	if strtrim(msg or ""):lower() == "debug" then
+		if ns.Debug then
+			ns.Debug()
+		end
+		return
+	end
 	if ns.ToggleWindow then
 		local ok, err = pcall(ns.ToggleWindow)
 		if not ok then

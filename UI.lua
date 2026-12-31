@@ -496,7 +496,10 @@ detailList = CreateScrollList(detail, DETAIL_ROW_H,
 			ns.RemoveEntry(log, currentPlayer, r.index)
 			local entries = ns.GetEntries(log, currentPlayer)
 			detailEmpty:SetShown(#entries == 0)
-			detailList.Refresh()
+			local ok, err = pcall(detailList.Refresh)
+			if not ok then
+				print("|cff33ff99AtzeLootLog:|r refresh error: " .. tostring(err))
+			end
 		end)
 		row:SetScript("OnEnter", function(self)
 			if self.entry then
@@ -1001,3 +1004,17 @@ hooksecurefunc("SetItemRef", function(link)
 	ShowView("log")
 	OpenAddDialog(nil, itemID)
 end)
+
+ns.Debug = function()
+	print("|cff33ff99AtzeLootLog debug:|r " .. ns.DebugInfo())
+	local log = currentLogId and ns.GetLog(currentLogId)
+	print("  log=" .. tostring(currentLogId) .. " player=" .. tostring(currentPlayer)
+		.. " detailShown=" .. tostring(detail:IsShown()))
+	if log and currentPlayer then
+		print("  entries=" .. #ns.GetEntries(log, currentPlayer))
+	end
+	if detail:IsShown() then
+		local ok, err = pcall(detailList.Refresh)
+		print("  detailList.Refresh -> " .. (ok and "OK" or ("ERROR: " .. tostring(err))))
+	end
+end
