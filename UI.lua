@@ -46,14 +46,17 @@ end
 
 -- Scroll list with row recycling: initRow builds a row's widgets once,
 -- updateRow binds data[index] to a visible slot on every refresh.
+-- Row-aligned scrolling: the offset is a whole number of rows and only fully
+-- visible rows are rendered. This client does not clip scroll children reliably
+-- (SetClipsChildren alone left rows rendering past the viewport), so rows must
+-- never be positioned outside it in the first place.
 local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	local list = {}
 	local data = {}
 	local rows = {}
+	local offset = 0
 
 	local sf = CreateFrame("ScrollFrame", nil, parent)
-	-- Without explicit clipping, rows render past the viewport and cover the
-	-- buttons below it (EllesmereUI's scroll panels set this too).
 	sf:SetClipsChildren(true)
 	local content = CreateFrame("Frame", nil, sf)
 	sf:SetScrollChild(content)
@@ -65,7 +68,7 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	slider:SetPoint("BOTTOMLEFT", sf, "BOTTOMRIGHT", 2, 0)
 	slider:SetOrientation("VERTICAL")
 	slider:SetMinMaxValues(0, 0)
-	slider:SetValueStep(1)
+	slider:SetValueStep(rowHeight)
 	slider:SetObeyStepOnDrag(true)
 	local track = slider:CreateTexture(nil, "BACKGROUND")
 	track:SetAllPoints()
@@ -76,6 +79,14 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	slider:SetThumbTexture(thumb)
 	slider:Hide()
 
+	local function VisibleRows()
+		return math.max(1, math.floor(sf:GetHeight() / rowHeight))
+	end
+
+	local function MaxOffset()
+		return math.max(0, #data - VisibleRows())
+	end
+
 	local function Refresh()
 		local height = sf:GetHeight()
 		local width = sf:GetWidth()
@@ -83,19 +94,16 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 			return
 		end
 		content:SetWidth(width)
-		local totalHeight = #data * rowHeight
-		content:SetHeight(math.max(totalHeight, height))
-		local maxOffset = math.max(0, totalHeight - height)
-		local offset = math.min(sf:GetVerticalScroll(), maxOffset)
-		sf:SetVerticalScroll(offset)
-		slider:SetMinMaxValues(0, maxOffset)
-		slider:SetValue(offset)
-		slider:SetShown(maxOffset > 0)
+		content:SetHeight(math.max(#data * rowHeight, height))
+		offset = math.min(offset, MaxOffset())
+		sf:SetVerticalScroll(offset * rowHeight)
+		slider:SetMinMaxValues(0, MaxOffset() * rowHeight)
+		slider:SetValue(offset * rowHeight)
+		slider:SetShown(MaxOffset() > 0)
 
-		local first = math.floor(offset / rowHeight)
-		local visible = math.floor(height / rowHeight) + 2
+		local visible = VisibleRows()
 		for slot = 1, visible do
-			local index = first + slot
+			local index = offset + slot
 			local row = rows[slot]
 			if not row then
 				row = initRow(content)
@@ -120,23 +128,20 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	end
 
 	slider:SetScript("OnValueChanged", function(_, value)
-		sf:SetVerticalScroll(value)
+		offset = math.floor(value / rowHeight + 0.5)
 		Refresh()
 	end)
 
 	sf:EnableMouseWheel(true)
 	sf:SetScript("OnMouseWheel", function(_, delta)
-		local maxOffset = math.max(0, #data * rowHeight - sf:GetHeight())
-		local offset = math.max(0, math.min(maxOffset, sf:GetVerticalScroll() - delta * rowHeight * 3))
-		sf:SetVerticalScroll(offset)
-		slider:SetValue(offset)
+		offset = math.max(0, math.min(MaxOffset(), offset - delta * 3))
 		Refresh()
 	end)
 	sf:SetScript("OnSizeChanged", Refresh)
 
 	function list.SetData(newData)
 		data = newData or {}
-		sf:SetVerticalScroll(0)
+		offset = 0
 		Refresh()
 	end
 	function list.Refresh()
@@ -370,6 +375,9 @@ end)
 local logView = NewView()
 local logTitle = logView:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 logTitle:SetPoint("TOPLEFT", 0, -4)
+logTitle:SetWidth(310)
+logTitle:SetJustifyH("LEFT")
+logTitle:SetWordWrap(false)
 local logBack = CreateFrame("Button", nil, logView, "UIPanelButtonTemplate")
 logBack:SetSize(90, 22)
 logBack:SetPoint("TOPRIGHT", 0, 0)
@@ -423,12 +431,12 @@ local logList = CreateScrollList(logView, ROW_H,
 		row.os:SetText(os)
 	end)
 logList.frame:SetPoint("TOPLEFT", 0, -46)
-logList.frame:SetPoint("BOTTOMRIGHT", 0, -44)
+logList.frame:SetPoint("BOTTOMRIGHT", 0, -10)
 
 local manageBtn = CreateFrame("Button", nil, logView, "UIPanelButtonTemplate")
-manageBtn:SetSize(140, 26)
+manageBtn:SetSize(140, 22)
 manageBtn:SetFrameLevel(logView:GetFrameLevel() + 5)
-manageBtn:SetPoint("BOTTOMLEFT", 0, 8)
+manageBtn:SetPoint("RIGHT", logBack, "LEFT", -8, 0)
 manageBtn:SetText("Manage Players")
 manageBtn:SetScript("OnClick", function()
 	ShowView("manage")
