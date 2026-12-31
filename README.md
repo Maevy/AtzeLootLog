@@ -10,7 +10,7 @@ players who got it, with mainspec/offspec counters per player.
 - TOC `## Interface: 16001` (matches the other working addons on this client)
 - Modern Lua API (`C_` namespaces, `Item:CreateFromItemID`, `BackdropTemplate`)
 
-## Features (increment 1)
+## Features
 
 - `/atze` (or `/atzelootlog`) opens the addon window; ESC closes it.
 - **New Loot Log**: name the log (e.g. "Atze guild Log"), then pick which guild
@@ -24,6 +24,10 @@ players who got it, with mainspec/offspec counters per player.
   timestamp, item icon/name/quality (resolved from the itemID via the Item
   API, with item tooltip on hover), and MS/OS tag. A **−** button removes an
   entry logged by mistake.
+- **Manage Players** (button in the log table): two panels — players in the log
+  with a **−** button, and guild members not yet in the log with a **+** button.
+  Removing a player who has logged items asks for confirmation first; their
+  entries are removed with them. Players who left the guild can still be removed.
 - Counters are derived from the entry lists, so removals can never desync them.
 - Everything persists in `AtzeLootLogDB` (SavedVariables).
 
@@ -51,8 +55,9 @@ files) require a full client restart, not just `/reload`.
 - `AtzeLootLog.toc` — addon metadata and load list
 - `Core.lua` — SavedVariables model, log/entry CRUD, guild roster access, item
   resolution, events, slash command
-- `UI.lua` — window and views (home, create, roster, log table, player detail)
-  plus the add-item dialog; dependency-free, scroll lists with row recycling
+- `UI.lua` — window and views (home, create, roster, log table, player detail,
+  manage players) plus the add-item and remove-confirm dialogs; dependency-free,
+  scroll lists with row recycling
 
 ## Branch workflow
 

@@ -46,12 +46,18 @@ end
 
 -- Scroll list with row recycling: initRow builds a row's widgets once,
 -- updateRow binds data[index] to a visible slot on every refresh.
+-- Row-aligned scrolling: the offset is a whole number of rows and only fully
+-- visible rows are rendered. This client does not clip scroll children reliably
+-- (SetClipsChildren alone left rows rendering past the viewport), so rows must
+-- never be positioned outside it in the first place.
 local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	local list = {}
 	local data = {}
 	local rows = {}
+	local offset = 0
 
 	local sf = CreateFrame("ScrollFrame", nil, parent)
+	sf:SetClipsChildren(true)
 	local content = CreateFrame("Frame", nil, sf)
 	sf:SetScrollChild(content)
 	content:SetSize(1, 1)
@@ -62,7 +68,7 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	slider:SetPoint("BOTTOMLEFT", sf, "BOTTOMRIGHT", 2, 0)
 	slider:SetOrientation("VERTICAL")
 	slider:SetMinMaxValues(0, 0)
-	slider:SetValueStep(1)
+	slider:SetValueStep(rowHeight)
 	slider:SetObeyStepOnDrag(true)
 	local track = slider:CreateTexture(nil, "BACKGROUND")
 	track:SetAllPoints()
@@ -73,6 +79,14 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	slider:SetThumbTexture(thumb)
 	slider:Hide()
 
+	local function VisibleRows()
+		return math.max(1, math.floor(sf:GetHeight() / rowHeight))
+	end
+
+	local function MaxOffset()
+		return math.max(0, #data - VisibleRows())
+	end
+
 	local function Refresh()
 		local height = sf:GetHeight()
 		local width = sf:GetWidth()
@@ -80,19 +94,16 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 			return
 		end
 		content:SetWidth(width)
-		local totalHeight = #data * rowHeight
-		content:SetHeight(math.max(totalHeight, height))
-		local maxOffset = math.max(0, totalHeight - height)
-		local offset = math.min(sf:GetVerticalScroll(), maxOffset)
-		sf:SetVerticalScroll(offset)
-		slider:SetMinMaxValues(0, maxOffset)
-		slider:SetValue(offset)
-		slider:SetShown(maxOffset > 0)
+		content:SetHeight(math.max(#data * rowHeight, height))
+		offset = math.min(offset, MaxOffset())
+		sf:SetVerticalScroll(offset * rowHeight)
+		slider:SetMinMaxValues(0, MaxOffset() * rowHeight)
+		slider:SetValue(offset * rowHeight)
+		slider:SetShown(MaxOffset() > 0)
 
-		local first = math.floor(offset / rowHeight)
-		local visible = math.floor(height / rowHeight) + 2
+		local visible = VisibleRows()
 		for slot = 1, visible do
-			local index = first + slot
+			local index = offset + slot
 			local row = rows[slot]
 			if not row then
 				row = initRow(content)
@@ -117,23 +128,20 @@ local function CreateScrollList(parent, rowHeight, initRow, updateRow)
 	end
 
 	slider:SetScript("OnValueChanged", function(_, value)
-		sf:SetVerticalScroll(value)
+		offset = math.floor(value / rowHeight + 0.5)
 		Refresh()
 	end)
 
 	sf:EnableMouseWheel(true)
 	sf:SetScript("OnMouseWheel", function(_, delta)
-		local maxOffset = math.max(0, #data * rowHeight - sf:GetHeight())
-		local offset = math.max(0, math.min(maxOffset, sf:GetVerticalScroll() - delta * rowHeight * 3))
-		sf:SetVerticalScroll(offset)
-		slider:SetValue(offset)
+		offset = math.max(0, math.min(MaxOffset(), offset - delta * 3))
 		Refresh()
 	end)
 	sf:SetScript("OnSizeChanged", Refresh)
 
 	function list.SetData(newData)
 		data = newData or {}
-		sf:SetVerticalScroll(0)
+		offset = 0
 		Refresh()
 	end
 	function list.Refresh()
@@ -367,6 +375,9 @@ end)
 local logView = NewView()
 local logTitle = logView:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 logTitle:SetPoint("TOPLEFT", 0, -4)
+logTitle:SetWidth(310)
+logTitle:SetJustifyH("LEFT")
+logTitle:SetWordWrap(false)
 local logBack = CreateFrame("Button", nil, logView, "UIPanelButtonTemplate")
 logBack:SetSize(90, 22)
 logBack:SetPoint("TOPRIGHT", 0, 0)
@@ -421,6 +432,15 @@ local logList = CreateScrollList(logView, ROW_H,
 	end)
 logList.frame:SetPoint("TOPLEFT", 0, -46)
 logList.frame:SetPoint("BOTTOMRIGHT", 0, -10)
+
+local manageBtn = CreateFrame("Button", nil, logView, "UIPanelButtonTemplate")
+manageBtn:SetSize(140, 22)
+manageBtn:SetFrameLevel(logView:GetFrameLevel() + 5)
+manageBtn:SetPoint("RIGHT", logBack, "LEFT", -8, 0)
+manageBtn:SetText("Manage Players")
+manageBtn:SetScript("OnClick", function()
+	ShowView("manage")
+end)
 
 local function RefreshLogView()
 	local log = ns.GetLog(currentLogId)
@@ -609,12 +629,188 @@ dialogCancel:SetScript("OnClick", function()
 	dialog:Hide()
 end)
 
+-- Manage: add forgotten guild members, remove players who left.
+local manage = NewView()
+local manageTitle = manage:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+manageTitle:SetPoint("TOPLEFT", 0, -4)
+local manageBack = CreateFrame("Button", nil, manage, "UIPanelButtonTemplate")
+manageBack:SetSize(90, 22)
+manageBack:SetPoint("TOPRIGHT", 0, 0)
+manageBack:SetText("Back")
+manageBack:SetScript("OnClick", function()
+	ShowView("log")
+end)
+local manageInHeader = manage:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+manageInHeader:SetPoint("TOPLEFT", 6, -30)
+manageInHeader:SetText("In this log")
+local manageAddHeader = manage:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+manageAddHeader:SetPoint("TOPLEFT", 292, -30)
+manageAddHeader:SetText("Add from guild")
+local manageEmpty = manage:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+manageEmpty:SetPoint("CENTER", manage, "CENTER", -145, 0)
+manageEmpty:SetText("No players in this log.")
+local manageGuildMsg = manage:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+manageGuildMsg:SetPoint("CENTER", manage, "CENTER", 146, 0)
+manageGuildMsg:SetWidth(250)
+manageGuildMsg:SetJustifyH("CENTER")
+
+local manageMembers = {}
+local RebuildManage, AskRemovePlayer
+
+local manageInList = CreateScrollList(manage, ROW_H,
+	function(content)
+		local row = CreateFrame("Frame", nil, content)
+		row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		row.name:SetPoint("LEFT", 6, 0)
+		row.name:SetWidth(160)
+		row.name:SetJustifyH("LEFT")
+		row.name:SetWordWrap(false)
+		row.count = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		row.count:SetPoint("LEFT", 168, 0)
+		row.remove = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+		row.remove:SetSize(26, 20)
+		row.remove:SetPoint("RIGHT", -2, 0)
+		row.remove:SetText("-")
+		row.remove:SetScript("OnClick", function(self)
+			local p = self:GetParent().entry
+			local log = ns.GetLog(currentLogId)
+			local ms, os = ns.GetCounts(log, p.name)
+			if ms + os > 0 then
+				AskRemovePlayer(p.name, ms + os)
+			else
+				ns.RemovePlayer(log, p.name)
+				RebuildManage()
+			end
+		end)
+		return row
+	end,
+	function(row, entry)
+		local r, g, b = ClassColor(entry.class)
+		row.name:SetText(ColorText(entry.name, r, g, b))
+		local log = ns.GetLog(currentLogId)
+		local ms, os = ns.GetCounts(log, entry.name)
+		local total = ms + os
+		row.count:SetText(total > 0 and (total .. " items") or "")
+	end)
+manageInList.frame:SetPoint("TOPLEFT", 0, -46)
+manageInList.frame:SetPoint("BOTTOMLEFT", 0, -10)
+manageInList.frame:SetWidth(262)
+
+local manageAddList = CreateScrollList(manage, ROW_H,
+	function(content)
+		local row = CreateFrame("Frame", nil, content)
+		row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		row.name:SetPoint("LEFT", 6, 0)
+		row.name:SetWidth(200)
+		row.name:SetJustifyH("LEFT")
+		row.name:SetWordWrap(false)
+		row.add = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+		row.add:SetSize(26, 20)
+		row.add:SetPoint("RIGHT", -2, 0)
+		row.add:SetText("+")
+		row.add:SetScript("OnClick", function(self)
+			local log = ns.GetLog(currentLogId)
+			ns.AddPlayer(log, self:GetParent().entry)
+			RebuildManage()
+		end)
+		return row
+	end,
+	function(row, entry)
+		local r, g, b = ClassColor(entry.class)
+		row.name:SetText(ColorText(entry.name, r, g, b) .. "  (" .. entry.level .. ")")
+	end)
+manageAddList.frame:SetPoint("TOPLEFT", 292, -46)
+manageAddList.frame:SetPoint("BOTTOMRIGHT", 0, -10)
+
+RebuildManage = function()
+	local log = ns.GetLog(currentLogId)
+	if not log then
+		ShowView("home")
+		return
+	end
+	manageTitle:SetText("Manage players - " .. log.name)
+	manageEmpty:SetShown(#log.players == 0)
+	manageInList.SetData(log.players)
+	local inLog = {}
+	for _, p in ipairs(log.players) do
+		local key = ns.NameKey(p.name)
+		if key then
+			inLog[key] = true
+		end
+	end
+	local all = ns.GetGuildMembers()
+	manageMembers = {}
+	for _, m in ipairs(all) do
+		if not inLog[ns.NameKey(m.name)] then
+			manageMembers[#manageMembers + 1] = m
+		end
+	end
+	manageAddList.SetData(manageMembers)
+	if not ns.IsInGuild() then
+		manageGuildMsg:SetText("You are not in a guild.")
+	elseif #all == 0 then
+		manageGuildMsg:SetText("Loading guild roster...")
+		ns.AskGuildRoster()
+	elseif #manageMembers == 0 then
+		manageGuildMsg:SetText("All guild members are in this log.")
+	else
+		manageGuildMsg:SetText("")
+	end
+end
+
+-- Removing a player with logged items asks first: their entries go with them.
+local confirm = CreateFrame("Frame", nil, main, BACKDROP)
+confirm:SetSize(340, 150)
+confirm:SetPoint("CENTER", main, "CENTER", 0, 30)
+confirm:SetFrameLevel(main:GetFrameLevel() + 20)
+confirm:SetBackdrop({
+	bgFile = "Interface/DialogFrame/UI-DialogBox-Background",
+	edgeFile = "Interface/DialogFrame/UI-DialogBox-Border",
+	tile = true, tileSize = 32, edgeSize = 24,
+	insets = { left = 6, right = 6, top = 6, bottom = 6 },
+})
+confirm:Hide()
+local confirmText = confirm:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+confirmText:SetPoint("TOP", 0, -20)
+confirmText:SetWidth(300)
+confirmText:SetJustifyH("CENTER")
+local confirmOk = CreateFrame("Button", nil, confirm, "UIPanelButtonTemplate")
+confirmOk:SetSize(100, 24)
+confirmOk:SetPoint("BOTTOM", -60, 16)
+confirmOk:SetText("Remove")
+local confirmCancel = CreateFrame("Button", nil, confirm, "UIPanelButtonTemplate")
+confirmCancel:SetSize(100, 24)
+confirmCancel:SetPoint("BOTTOM", 60, 16)
+confirmCancel:SetText("Cancel")
+
+local confirmPlayer
+
+AskRemovePlayer = function(playerName, total)
+	confirmPlayer = playerName
+	local items = total == 1 and "1 logged item" or (total .. " logged items")
+	confirmText:SetText("Remove " .. playerName .. " from this log?\n" .. items .. " will be removed too.")
+	confirm:Show()
+end
+
+confirmOk:SetScript("OnClick", function()
+	local log = ns.GetLog(currentLogId)
+	if log then
+		ns.RemovePlayer(log, confirmPlayer)
+	end
+	confirm:Hide()
+	RebuildManage()
+end)
+confirmCancel:SetScript("OnClick", function()
+	confirm:Hide()
+end)
+
 local views = {
 	home = home,
 	create = create,
 	roster = roster,
 	log = logView,
 	detail = detail,
+	manage = manage,
 }
 
 ShowView = function(name)
@@ -622,6 +818,7 @@ ShowView = function(name)
 		v:Hide()
 	end
 	dialog:Hide()
+	confirm:Hide()
 	views[name]:Show()
 	title:SetText("AtzeLootLog")
 	if name == "home" then
@@ -640,6 +837,9 @@ ShowView = function(name)
 		RefreshLogView()
 	elseif name == "detail" then
 		RefreshDetail()
+	elseif name == "manage" then
+		ns.AskGuildRoster()
+		RebuildManage()
 	end
 end
 
@@ -655,6 +855,8 @@ end
 ns.OnGuildRosterUpdate = function()
 	if roster:IsShown() then
 		RebuildRoster()
+	elseif manage:IsShown() then
+		RebuildManage()
 	end
 end
 
