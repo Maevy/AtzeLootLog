@@ -467,7 +467,10 @@ local detailEmpty = detail:CreateFontString(nil, "OVERLAY", "GameFontDisable")
 detailEmpty:SetPoint("CENTER", 0, 20)
 detailEmpty:SetText("No items logged for this player yet.")
 
-local detailList = CreateScrollList(detail, DETAIL_ROW_H,
+-- Forward-declared so the row handlers below capture the local as an upvalue;
+-- inside its own initializer `detailList` would resolve to a nil global.
+local detailList
+detailList = CreateScrollList(detail, DETAIL_ROW_H,
 	function(content)
 		local row = CreateFrame("Frame", nil, content)
 		row:EnableMouse(true)
@@ -493,7 +496,10 @@ local detailList = CreateScrollList(detail, DETAIL_ROW_H,
 			ns.RemoveEntry(log, currentPlayer, r.index)
 			local entries = ns.GetEntries(log, currentPlayer)
 			detailEmpty:SetShown(#entries == 0)
-			detailList.Refresh()
+			local ok, err = pcall(detailList.Refresh)
+			if not ok then
+				print("|cff33ff99AtzeLootLog:|r refresh error: " .. tostring(err))
+			end
 		end)
 		row:SetScript("OnEnter", function(self)
 			if self.entry then
@@ -536,9 +542,10 @@ local function RefreshDetail()
 	detailList.SetData(entries)
 end
 
--- Add-item dialog: MS/OS choice plus itemID entry.
+-- Add-item dialog: player dropdown, MS/OS choice, itemID entry with preview.
+-- Alt-clicking an item link in chat opens it pre-filled.
 local dialog = CreateFrame("Frame", nil, main, BACKDROP)
-dialog:SetSize(320, 200)
+dialog:SetSize(340, 280)
 dialog:SetPoint("CENTER", main, "CENTER", 0, 30)
 dialog:SetFrameLevel(main:GetFrameLevel() + 20)
 dialog:SetBackdrop({
@@ -550,16 +557,70 @@ dialog:SetBackdrop({
 dialog:Hide()
 local dialogTitle = dialog:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 dialogTitle:SetPoint("TOP", 0, -14)
+dialogTitle:SetText("Add item")
+
+local dialogPlayer
+local dialogPlayers = {}
+
+local playerLabel = dialog:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+playerLabel:SetPoint("TOPLEFT", 30, -46)
+playerLabel:SetText("Player:")
+local playerBtn = CreateFrame("Button", nil, dialog, "UIPanelButtonTemplate")
+playerBtn:SetSize(220, 24)
+playerBtn:SetPoint("TOPLEFT", 100, -42)
+
+local playerPick = CreateFrame("Frame", nil, dialog, BACKDROP)
+playerPick:SetPoint("TOPLEFT", playerBtn, "BOTTOMLEFT", 0, -2)
+playerPick:SetSize(220, 180)
+playerPick:SetFrameLevel(dialog:GetFrameLevel() + 10)
+playerPick:SetBackdrop({
+	bgFile = "Interface/DialogFrame/UI-DialogBox-Background",
+	edgeFile = "Interface/DialogFrame/UI-DialogBox-Border",
+	tile = true, tileSize = 16, edgeSize = 16,
+	insets = { left = 4, right = 4, top = 4, bottom = 4 },
+})
+playerPick:Hide()
+local playerPickList = CreateScrollList(playerPick, 22,
+	function(content)
+		local row = CreateFrame("Button", nil, content)
+		row:SetHighlightTexture("Interface/QuestUI/UI-QuestTitleHighlight")
+		row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		row.name:SetPoint("LEFT", 6, 0)
+		row:SetScript("OnClick", function(self)
+			dialogPlayer = self.entry.name
+			playerBtn:SetText(dialogPlayer)
+			playerPick:Hide()
+		end)
+		return row
+	end,
+	function(row, entry)
+		local r, g, b = ClassColor(entry.class)
+		row.name:SetText(ColorText(entry.name, r, g, b))
+	end)
+playerPickList.frame:SetPoint("TOPLEFT", 4, -4)
+playerPickList.frame:SetPoint("BOTTOMRIGHT", -4, 4)
+
+playerBtn:SetScript("OnClick", function()
+	if playerPick:IsShown() then
+		playerPick:Hide()
+	else
+		playerPickList.SetData(dialogPlayers)
+		playerPick:Show()
+	end
+end)
+dialog:SetScript("OnHide", function()
+	playerPick:Hide()
+end)
 
 local msCheck = CreateFrame("CheckButton", nil, dialog, "UICheckButtonTemplate")
 msCheck:SetSize(24, 24)
-msCheck:SetPoint("TOPLEFT", 30, -44)
+msCheck:SetPoint("TOPLEFT", 30, -80)
 local msLabel = dialog:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 msLabel:SetPoint("LEFT", msCheck, "RIGHT", 2, 0)
 msLabel:SetText("Mainspec")
 local osCheck = CreateFrame("CheckButton", nil, dialog, "UICheckButtonTemplate")
 osCheck:SetSize(24, 24)
-osCheck:SetPoint("TOPLEFT", 170, -44)
+osCheck:SetPoint("TOPLEFT", 170, -80)
 local osLabel = dialog:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 osLabel:SetPoint("LEFT", osCheck, "RIGHT", 2, 0)
 osLabel:SetText("Offspec")
@@ -579,16 +640,47 @@ osCheck:SetScript("OnClick", function(self)
 end)
 
 local itemLabel = dialog:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-itemLabel:SetPoint("TOPLEFT", 30, -88)
+itemLabel:SetPoint("TOPLEFT", 30, -118)
 itemLabel:SetText("Item ID:")
 local itemEdit = CreateFrame("EditBox", nil, dialog, "InputBoxTemplate")
 itemEdit:SetSize(170, 24)
-itemEdit:SetPoint("TOPLEFT", 100, -84)
+itemEdit:SetPoint("TOPLEFT", 100, -114)
 itemEdit:SetAutoFocus(false)
 itemEdit:SetNumeric(true)
 itemEdit:SetMaxLetters(9)
+
+local previewIcon = dialog:CreateTexture(nil, "ARTWORK")
+previewIcon:SetSize(22, 22)
+previewIcon:SetPoint("TOPLEFT", 30, -150)
+previewIcon:SetTexture("Interface/Icons/INV_Misc_QuestionMark")
+local previewName = dialog:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+previewName:SetPoint("LEFT", previewIcon, "RIGHT", 6, 0)
+previewName:SetWidth(250)
+previewName:SetJustifyH("LEFT")
+previewName:SetWordWrap(false)
+
+local function UpdateItemPreview(itemID)
+	if not itemID or itemID <= 0 then
+		previewIcon:SetTexture("Interface/Icons/INV_Misc_QuestionMark")
+		previewName:SetText("")
+		return
+	end
+	ns.ResolveItem(itemID, function(name, quality, icon)
+		-- The field may hold a different ID by the time the item loads.
+		if tonumber(itemEdit:GetText()) ~= itemID then
+			return
+		end
+		previewIcon:SetTexture(icon or "Interface/Icons/INV_Misc_QuestionMark")
+		local r, g, b = QualityColor(quality)
+		previewName:SetText(ColorText(name or ("Item #" .. itemID), r, g, b))
+	end)
+end
+itemEdit:SetScript("OnEditFocusLost", function()
+	UpdateItemPreview(tonumber(itemEdit:GetText()))
+end)
+
 local dialogError = dialog:CreateFontString(nil, "OVERLAY", "GameFontRed")
-dialogError:SetPoint("TOP", 0, -118)
+dialogError:SetPoint("TOP", 0, -184)
 local dialogOk = CreateFrame("Button", nil, dialog, "UIPanelButtonTemplate")
 dialogOk:SetSize(100, 24)
 dialogOk:SetPoint("BOTTOM", -60, 16)
@@ -598,15 +690,35 @@ dialogCancel:SetSize(100, 24)
 dialogCancel:SetPoint("BOTTOM", 60, 16)
 dialogCancel:SetText("Cancel")
 
-local dialogPlayer
-
-OpenAddDialog = function(playerName)
+OpenAddDialog = function(playerName, itemID)
+	local log = ns.GetLog(currentLogId)
+	if not log then
+		return
+	end
+	playerPick:Hide()
+	dialogPlayers = log.players
 	dialogPlayer = playerName
-	dialogTitle:SetText("Add item - " .. playerName)
+	if not dialogPlayer and itemID then
+		local recent = ns.FindRecentLoot(itemID)
+		if recent and recent.name then
+			local key = ns.NameKey(recent.name)
+			for _, p in ipairs(log.players) do
+				if ns.NameKey(p.name) == key then
+					dialogPlayer = p.name
+					break
+				end
+			end
+		end
+	end
+	if not dialogPlayer and #log.players > 0 then
+		dialogPlayer = log.players[1].name
+	end
+	playerBtn:SetText(dialogPlayer or "pick a player")
 	msCheck:SetChecked(true)
 	osCheck:SetChecked(false)
-	itemEdit:SetText("")
+	itemEdit:SetText(itemID and tostring(itemID) or "")
 	dialogError:SetText("")
+	UpdateItemPreview(itemID)
 	dialog:Show()
 	itemEdit:SetFocus()
 end
@@ -615,6 +727,10 @@ local function DialogOk()
 	local itemID = tonumber(itemEdit:GetText())
 	if not itemID or itemID <= 0 then
 		dialogError:SetText("Enter a valid item ID.")
+		return
+	end
+	if not dialogPlayer then
+		dialogError:SetText("Pick a player first.")
 		return
 	end
 	local log = ns.GetLog(currentLogId)
@@ -863,5 +979,42 @@ end
 ns.OnItemResolved = function()
 	if detail:IsShown() then
 		detailList.Refresh()
+	end
+end
+
+-- Alt-click an item link in chat: open the add dialog pre-filled, with the
+-- looter pre-selected when the link matches a recent loot line.
+hooksecurefunc("SetItemRef", function(link)
+	if not IsAltKeyDown() or type(link) ~= "string" or ns.IsSecret(link) then
+		return
+	end
+	local itemID = tonumber(link:match("^item:(%d+)"))
+	if not itemID then
+		return
+	end
+	local logs = ns.GetLogs()
+	if #logs == 0 then
+		print("|cff33ff99AtzeLootLog:|r create a loot log first (/atze).")
+		return
+	end
+	if not currentLogId or not ns.GetLog(currentLogId) then
+		currentLogId = logs[1].id
+	end
+	main:Show()
+	ShowView("log")
+	OpenAddDialog(nil, itemID)
+end)
+
+ns.Debug = function()
+	print("|cff33ff99AtzeLootLog debug:|r " .. ns.DebugInfo())
+	local log = currentLogId and ns.GetLog(currentLogId)
+	print("  log=" .. tostring(currentLogId) .. " player=" .. tostring(currentPlayer)
+		.. " detailShown=" .. tostring(detail:IsShown()))
+	if log and currentPlayer then
+		print("  entries=" .. #ns.GetEntries(log, currentPlayer))
+	end
+	if detail:IsShown() then
+		local ok, err = pcall(detailList.Refresh)
+		print("  detailList.Refresh -> " .. (ok and "OK" or ("ERROR: " .. tostring(err))))
 	end
 end

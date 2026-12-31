@@ -18,8 +18,13 @@ players who got it, with mainspec/offspec counters per player.
   default). Multiple logs are supported; the start screen lists them.
 - **Main table**: one row per player with class-colored name, MS count, OS
   count, and a **+** button.
-- **+ dialog**: choose Mainspec/Offspec, enter an itemID, OK. The matching
-  counter increases immediately.
+- **+ dialog**: pick a player from the dropdown, choose Mainspec/Offspec, enter
+  an itemID (with icon/name preview), OK. The matching counter increases
+  immediately.
+- **Click-to-log**: Alt+click any item link in chat to open the add dialog
+  pre-filled with that item — no ID typing. If the link matches a recent loot
+  message, the looter is pre-selected in the player dropdown. Works with the
+  window closed; it opens on the most recent log.
 - **Detail view**: click a player name to see every item they received —
   timestamp, item icon/name/quality (resolved from the itemID via the Item
   API, with item tooltip on hover), and MS/OS tag. A **−** button removes an

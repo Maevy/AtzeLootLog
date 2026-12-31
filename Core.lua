@@ -53,11 +53,79 @@ local function DisplayName(name)
 	return name
 end
 
+function ns.IsSecret(value)
+	if issecret then
+		return issecret(value) and true or false
+	end
+	return false
+end
+
+-- Recent loot chat lines, so an Alt-clicked item link can be matched to its
+-- looter. Persisted in SavedVariables so matches survive /reload. Chat
+-- arguments can be secret on this client; those lines are skipped.
+local recentLoot = {}
+local RECENT_LOOT_MAX = 30
+local lootStats = { seen = 0, secret = 0, stored = 0 }
+
+local function OnLootMessage(text, who, guid)
+	lootStats.seen = lootStats.seen + 1
+	-- Only the text must be readable. who/guid can be secret on this client;
+	-- the MythicTimer records loot with a nil guid the same way. Rejecting the
+	-- whole line on a secret guid left the buffer empty.
+	if type(text) ~= "string" or ns.IsSecret(text) then
+		lootStats.secret = lootStats.secret + 1
+		return
+	end
+	local link = text:match("|H(item:[^|]+)|h")
+	local itemID = link and tonumber(link:match("item:(%d+)"))
+	if not itemID then
+		return
+	end
+	local readableWho = type(who) == "string" and not ns.IsSecret(who)
+	local readableGuid = type(guid) == "string" and not ns.IsSecret(guid)
+	recentLoot[#recentLoot + 1] = {
+		time = GetTime(),
+		itemID = itemID,
+		name = readableWho and DisplayName(who) or nil,
+		guid = readableGuid and guid or nil,
+	}
+	lootStats.stored = lootStats.stored + 1
+	if #recentLoot > RECENT_LOOT_MAX then
+		table.remove(recentLoot, 1)
+	end
+end
+
+function ns.FindRecentLoot(itemID)
+	local fallback
+	for i = #recentLoot, 1, -1 do
+		local e = recentLoot[i]
+		if e.itemID == itemID then
+			if e.name then
+				return e
+			end
+			fallback = fallback or e
+		end
+	end
+	return fallback
+end
+
+function ns.DebugInfo()
+	local last = {}
+	for i = math.max(1, #recentLoot - 2), #recentLoot do
+		local e = recentLoot[i]
+		last[#last + 1] = string.format("%d=%s", e.itemID, e.name or "?")
+	end
+	return string.format("loot lines seen=%d secret=%d stored=%d buffer=%d [%s]",
+		lootStats.seen, lootStats.secret, lootStats.stored, #recentLoot, table.concat(last, ", "))
+end
+
 local function InitDB()
 	AtzeLootLogDB = AtzeLootLogDB or {}
 	db = AtzeLootLogDB
 	db.logs = db.logs or {}
 	db.nextLogId = db.nextLogId or 1
+	db.recentLoot = db.recentLoot or {}
+	recentLoot = db.recentLoot
 	-- Fields from the pre-0.2 skeleton, no longer used.
 	db.enabled = nil
 	db.entries = nil
@@ -220,7 +288,8 @@ local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("GUILD_ROSTER_UPDATE")
 frame:RegisterEvent("PLAYER_GUILD_UPDATE")
-frame:SetScript("OnEvent", function(_, event)
+frame:RegisterEvent("CHAT_MSG_LOOT")
+frame:SetScript("OnEvent", function(_, event, ...)
 	if event == "PLAYER_LOGIN" then
 		InitDB()
 		ns.AskGuildRoster()
@@ -231,12 +300,21 @@ frame:SetScript("OnEvent", function(_, event)
 		if ns.OnGuildRosterUpdate then
 			ns.OnGuildRosterUpdate()
 		end
+	elseif event == "CHAT_MSG_LOOT" then
+		local text, who = ...
+		OnLootMessage(text, who, (select(12, ...)))
 	end
 end)
 
 SLASH_ATZELOOTLOG1 = "/atze"
 SLASH_ATZELOOTLOG2 = "/atzelootlog"
-SlashCmdList.ATZELOOTLOG = function()
+SlashCmdList.ATZELOOTLOG = function(msg)
+	if strtrim(msg or ""):lower() == "debug" then
+		if ns.Debug then
+			ns.Debug()
+		end
+		return
+	end
 	if ns.ToggleWindow then
 		local ok, err = pcall(ns.ToggleWindow)
 		if not ok then
