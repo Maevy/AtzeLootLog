@@ -198,6 +198,7 @@ function ns.AddEntry(log, playerName, itemID, spec)
 			ns.OnItemResolved()
 		end
 	end)
+	ns.NotifyChanged(log)
 	return entry
 end
 
@@ -206,6 +207,7 @@ function ns.RemoveEntry(log, playerName, index)
 	if entries then
 		table.remove(entries, index)
 	end
+	ns.NotifyChanged(log)
 end
 
 function ns.AddPlayer(log, member)
@@ -219,6 +221,7 @@ function ns.AddPlayer(log, member)
 	table.sort(log.players, function(a, b)
 		return a.name < b.name
 	end)
+	ns.NotifyChanged(log)
 	return true
 end
 
@@ -231,6 +234,7 @@ function ns.RemovePlayer(log, playerName)
 		end
 	end
 	log.items[playerName] = nil
+	ns.NotifyChanged(log)
 end
 
 function ns.ResolveItem(itemID, callback)
@@ -284,8 +288,307 @@ function ns.GetGuildMembers()
 	return members
 end
 
+-- Shared logs: the keeper shares one log read-only with the group; members
+-- scan for shared logs and receive chunked snapshots, pushed again on every
+-- change so viewers see live counts. Addon messages are capped at 255 bytes.
+local PREFIX = "AtzeLootLog"
+local sharingLogId = nil
+local transferCounter = 0
+local incoming = {}
+local discovered = {}
+local remoteLogs = {}
+local sendQueue = {}
+local pumping = false
+
+if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
+	pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
+elseif type(RegisterAddonMessagePrefix) == "function" then
+	pcall(RegisterAddonMessagePrefix, PREFIX)
+end
+
+local function Sanitize(s)
+	return (tostring(s or ""):gsub("[\t\n\r]", " "))
+end
+
+local function SerializeLog(log)
+	local lines = { "ALOG1", "L\t" .. Sanitize(log.name) .. "\t" .. (log.createdAt or 0) }
+	for _, p in ipairs(log.players) do
+		lines[#lines + 1] = "P\t" .. Sanitize(p.name) .. "\t" .. Sanitize(p.class)
+	end
+	for _, p in ipairs(log.players) do
+		for _, e in ipairs(log.items[p.name] or {}) do
+			lines[#lines + 1] = table.concat({
+				"I", Sanitize(p.name), e.itemID or 0, Sanitize(e.spec), e.time or 0,
+				e.quality or "", e.icon or "", Sanitize(e.itemName),
+			}, "\t")
+		end
+	end
+	return table.concat(lines, "\n")
+end
+
+local function DeserializeLog(text)
+	if type(text) ~= "string" or not text:match("^ALOG1\n") then
+		return nil
+	end
+	local log = { players = {}, items = {} }
+	local seen = {}
+	for line in text:gmatch("[^\n]+") do
+		local kind, a, b, c, d, f, g, h = strsplit("\t", line)
+		if kind == "L" then
+			log.name = a
+			log.createdAt = tonumber(b) or 0
+		elseif kind == "P" and a and a ~= "" and not seen[a] then
+			seen[a] = true
+			log.players[#log.players + 1] = { name = a, class = b ~= "" and b or nil }
+		elseif kind == "I" and a and a ~= "" then
+			local itemID = tonumber(b)
+			if itemID then
+				local entries = log.items[a]
+				if not entries then
+					entries = {}
+					log.items[a] = entries
+				end
+				local entry = {
+					itemID = itemID,
+					spec = c == "OS" and "OS" or "MS",
+					time = tonumber(d) or 0,
+					quality = tonumber(f),
+					icon = tonumber(g),
+					itemName = h ~= "" and h or nil,
+				}
+				entries[#entries + 1] = entry
+				if not entry.itemName then
+					ns.ResolveItem(itemID, function(name, quality, icon)
+						entry.itemName, entry.quality, entry.icon = name, quality, icon
+						if ns.OnItemResolved then
+							ns.OnItemResolved()
+						end
+					end)
+				end
+			end
+		end
+	end
+	if not log.name or #log.players == 0 then
+		return nil
+	end
+	return log
+end
+
+local function GroupChannel()
+	if IsInRaid() then
+		return "RAID"
+	end
+	if IsInGroup() then
+		return "PARTY"
+	end
+	return nil
+end
+
+-- Paced sends: a tight chunk loop would hit the chat throttle.
+local function PumpQueue()
+	if pumping then
+		return
+	end
+	local job = table.remove(sendQueue, 1)
+	if not job then
+		return
+	end
+	pumping = true
+	pcall(C_ChatInfo.SendAddonMessage, PREFIX, job.text, job.channel, job.target)
+	C_Timer.After(0.15, function()
+		pumping = false
+		PumpQueue()
+	end)
+end
+
+local function QueueSend(text, channel, target)
+	if #text > 255 then
+		return
+	end
+	sendQueue[#sendQueue + 1] = { text = text, channel = channel, target = target }
+	PumpQueue()
+end
+
+local function SendSnapshot(target)
+	local log = sharingLogId and ns.GetLog(sharingLogId)
+	if not log then
+		return
+	end
+	local channel = target and "WHISPER" or GroupChannel()
+	if not channel then
+		return
+	end
+	local payload = SerializeLog(log)
+	transferCounter = transferCounter + 1
+	local id = transferCounter
+	local size = 200
+	local total = math.ceil(#payload / size)
+	if total > 500 then
+		return
+	end
+	QueueSend("B\t" .. id .. "\t" .. total, channel, target)
+	for i = 1, total do
+		QueueSend("C\t" .. id .. "\t" .. i .. "\t" .. payload:sub((i - 1) * size + 1, i * size), channel, target)
+	end
+	QueueSend("E\t" .. id, channel, target)
+end
+
+function ns.NotifyChanged(log)
+	if sharingLogId and log == ns.GetLog(sharingLogId) then
+		SendSnapshot(nil)
+	end
+end
+
+function ns.SetSharing(logId)
+	sharingLogId = logId
+	if not logId then
+		local channel = GroupChannel()
+		if channel then
+			QueueSend("OFF", channel, nil)
+		end
+	end
+	if ns.OnSharingChanged then
+		ns.OnSharingChanged()
+	end
+end
+
+function ns.GetSharing()
+	return sharingLogId
+end
+
+function ns.ScanForLogs()
+	discovered = {}
+	local channel = GroupChannel()
+	if not channel then
+		return false
+	end
+	QueueSend("SCAN", channel, nil)
+	return true
+end
+
+function ns.GetDiscovered()
+	local list = {}
+	for _, d in pairs(discovered) do
+		list[#list + 1] = d
+	end
+	table.sort(list, function(a, b)
+		return a.keeper < b.keeper
+	end)
+	return list
+end
+
+function ns.RequestLog(keeper)
+	QueueSend("GET", "WHISPER", keeper)
+end
+
+function ns.GetRemoteLog(key)
+	local r = remoteLogs[key]
+	return r and r.log or nil
+end
+
+function ns.GetRemoteKeeperName(key)
+	local r = remoteLogs[key]
+	return r and r.keeper or nil
+end
+
+local function OnAddonMessage(prefix, text, channel, sender)
+	if prefix ~= PREFIX then
+		return
+	end
+	if ns.IsSecret(text) or ns.IsSecret(sender) or ns.IsSecret(channel) then
+		return
+	end
+	if type(text) ~= "string" or type(sender) ~= "string" then
+		return
+	end
+	local key = ns.NameKey(sender)
+	if not key then
+		return
+	end
+	local cmd = text:match("^[A-Z]+")
+	if not cmd then
+		return
+	end
+	local rest = text:sub(#cmd + 2)
+	if cmd == "SCAN" then
+		if (channel == "RAID" or channel == "PARTY") and sharingLogId then
+			local log = ns.GetLog(sharingLogId)
+			if log then
+				local items = 0
+				for _, p in ipairs(log.players) do
+					local ms, os = ns.GetCounts(log, p.name)
+					items = items + ms + os
+				end
+				QueueSend("META\t" .. Sanitize(log.name) .. "\t" .. #log.players .. "\t" .. items, "WHISPER", sender)
+			end
+		end
+	elseif cmd == "META" then
+		local name, np, ni = strsplit("\t", rest)
+		discovered[key] = {
+			keeper = sender,
+			name = name or "?",
+			players = tonumber(np) or 0,
+			items = tonumber(ni) or 0,
+		}
+		if ns.OnDiscovered then
+			ns.OnDiscovered()
+		end
+	elseif cmd == "GET" then
+		if channel == "WHISPER" and sharingLogId then
+			SendSnapshot(sender)
+		end
+	elseif cmd == "B" then
+		local id, total = strsplit("\t", rest)
+		id, total = tonumber(id), tonumber(total)
+		if id and total and total <= 500 then
+			incoming[key] = { id = id, total = total, parts = {}, started = GetTime() }
+		end
+	elseif cmd == "C" then
+		local inc = incoming[key]
+		if inc and GetTime() - inc.started < 30 then
+			local id, seq = rest:match("^(%d+)\t(%d+)\t")
+			if id then
+				-- Payload may contain newlines; take the remainder literally.
+				local payload = rest:sub(#id + #seq + 3)
+				id, seq = tonumber(id), tonumber(seq)
+				if id == inc.id and seq and seq >= 1 and seq <= inc.total then
+					inc.parts[seq] = payload
+				end
+			end
+		end
+	elseif cmd == "E" then
+		local inc = incoming[key]
+		local id = tonumber(rest)
+		if inc and id == inc.id then
+			local complete = true
+			for i = 1, inc.total do
+				if not inc.parts[i] then
+					complete = false
+					break
+				end
+			end
+			incoming[key] = nil
+			if complete then
+				local log = DeserializeLog(table.concat(inc.parts, "", 1, inc.total))
+				if log then
+					remoteLogs[key] = { log = log, keeper = DisplayName(sender), receivedAt = GetTime() }
+					if ns.OnRemoteLog then
+						ns.OnRemoteLog(key)
+					end
+				end
+			end
+		end
+	elseif cmd == "OFF" then
+		remoteLogs[key] = nil
+		if ns.OnRemoteLog then
+			ns.OnRemoteLog(key)
+		end
+	end
+end
+
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_LOGIN")
+frame:RegisterEvent("CHAT_MSG_ADDON")
 frame:RegisterEvent("GUILD_ROSTER_UPDATE")
 frame:RegisterEvent("PLAYER_GUILD_UPDATE")
 frame:RegisterEvent("CHAT_MSG_LOOT")
@@ -303,6 +606,8 @@ frame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "CHAT_MSG_LOOT" then
 		local text, who = ...
 		OnLootMessage(text, who, (select(12, ...)))
+	elseif event == "CHAT_MSG_ADDON" then
+		OnAddonMessage(...)
 	end
 end)
 

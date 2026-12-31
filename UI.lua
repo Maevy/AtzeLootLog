@@ -7,8 +7,9 @@ local LOG_ROW_H = 32
 local currentLogId, currentPlayer, pendingName
 local rosterSelection = {}
 local rosterMembers = {}
+local remoteKeeper, pendingRequest
 
-local ShowView, OpenAddDialog
+local ShowView, OpenAddDialog, UpdateShareButton
 
 local function ClassColor(class)
 	local c = class and RAID_CLASS_COLORS[class]
@@ -220,10 +221,22 @@ homeList.frame:SetPoint("BOTTOMRIGHT", 0, -44)
 
 local newLogBtn = CreateFrame("Button", nil, home, "UIPanelButtonTemplate")
 newLogBtn:SetSize(160, 26)
-newLogBtn:SetPoint("BOTTOM", 0, 8)
+newLogBtn:SetPoint("BOTTOM", -80, 8)
 newLogBtn:SetText("New Loot Log")
 newLogBtn:SetScript("OnClick", function()
 	ShowView("create")
+end)
+local scanBtn = CreateFrame("Button", nil, home, "UIPanelButtonTemplate")
+scanBtn:SetSize(120, 26)
+scanBtn:SetPoint("BOTTOM", 80, 8)
+scanBtn:SetText("Scan")
+scanBtn:SetScript("OnClick", function()
+	if not IsInGroup() then
+		print("|cff33ff99AtzeLootLog:|r you must be in a party or raid to scan.")
+		return
+	end
+	remoteKeeper = nil
+	ShowView("remote")
 end)
 
 -- Create: name the new log.
@@ -379,11 +392,11 @@ logTitle:SetWidth(310)
 logTitle:SetJustifyH("LEFT")
 logTitle:SetWordWrap(false)
 local logBack = CreateFrame("Button", nil, logView, "UIPanelButtonTemplate")
-logBack:SetSize(90, 22)
+logBack:SetSize(70, 22)
 logBack:SetPoint("TOPRIGHT", 0, 0)
 logBack:SetText("Back")
 logBack:SetScript("OnClick", function()
-	ShowView("home")
+	ShowView(remoteKeeper and "remote" or "home")
 end)
 local colPlayer = logView:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 colPlayer:SetPoint("TOPLEFT", 6, -30)
@@ -423,32 +436,65 @@ local logList = CreateScrollList(logView, ROW_H,
 		return row
 	end,
 	function(row, entry)
-		local log = ns.GetLog(currentLogId)
+		local log = remoteKeeper and ns.GetRemoteLog(remoteKeeper) or ns.GetLog(currentLogId)
 		local r, g, b = ClassColor(entry.class)
 		row.name:SetText(ColorText(entry.name, r, g, b))
 		local ms, os = ns.GetCounts(log, entry.name)
 		row.ms:SetText(ms)
 		row.os:SetText(os)
+		row.plus:SetShown(not remoteKeeper)
 	end)
 logList.frame:SetPoint("TOPLEFT", 0, -46)
 logList.frame:SetPoint("BOTTOMRIGHT", 0, -10)
 
 local manageBtn = CreateFrame("Button", nil, logView, "UIPanelButtonTemplate")
-manageBtn:SetSize(140, 22)
+manageBtn:SetSize(130, 22)
 manageBtn:SetFrameLevel(logView:GetFrameLevel() + 5)
 manageBtn:SetPoint("RIGHT", logBack, "LEFT", -8, 0)
 manageBtn:SetText("Manage Players")
 manageBtn:SetScript("OnClick", function()
 	ShowView("manage")
 end)
+local shareBtn = CreateFrame("Button", nil, logView, "UIPanelButtonTemplate")
+shareBtn:SetSize(90, 22)
+shareBtn:SetFrameLevel(logView:GetFrameLevel() + 5)
+shareBtn:SetPoint("RIGHT", manageBtn, "LEFT", -8, 0)
+shareBtn:SetScript("OnClick", function()
+	if ns.GetSharing() == currentLogId then
+		ns.SetSharing(nil)
+	else
+		ns.SetSharing(currentLogId)
+	end
+end)
+UpdateShareButton = function()
+	shareBtn:SetText(ns.GetSharing() == currentLogId and "Share: ON" or "Share: OFF")
+end
 
 local function RefreshLogView()
-	local log = ns.GetLog(currentLogId)
-	if not log then
-		ShowView("home")
-		return
+	local log
+	if remoteKeeper then
+		log = ns.GetRemoteLog(remoteKeeper)
+		if not log then
+			remoteKeeper = nil
+			ShowView("remote")
+			return
+		end
+		logTitle:SetWidth(380)
+		logTitle:SetText(log.name .. "  (read-only - " .. (ns.GetRemoteKeeperName(remoteKeeper) or "?") .. ")")
+		shareBtn:Hide()
+		manageBtn:Hide()
+	else
+		log = ns.GetLog(currentLogId)
+		if not log then
+			ShowView("home")
+			return
+		end
+		logTitle:SetWidth(200)
+		logTitle:SetText(log.name)
+		shareBtn:Show()
+		manageBtn:Show()
+		UpdateShareButton()
 	end
-	logTitle:SetText(log.name)
 	logList.SetData(log.players)
 end
 
@@ -491,6 +537,9 @@ detailList = CreateScrollList(detail, DETAIL_ROW_H,
 		row.minus:SetPoint("RIGHT", -4, 0)
 		row.minus:SetText("-")
 		row.minus:SetScript("OnClick", function(self)
+			if remoteKeeper then
+				return
+			end
 			local r = self:GetParent()
 			local log = ns.GetLog(currentLogId)
 			ns.RemoveEntry(log, currentPlayer, r.index)
@@ -524,14 +573,15 @@ detailList = CreateScrollList(detail, DETAIL_ROW_H,
 			row.spec:SetText(ColorText("OS", 0.7, 0.7, 0.7))
 		end
 		row.when:SetText(date("%d.%m.%y %H:%M", entry.time))
+		row.minus:SetShown(not remoteKeeper)
 	end)
 detailList.frame:SetPoint("TOPLEFT", 0, -30)
 detailList.frame:SetPoint("BOTTOMRIGHT", 0, -10)
 
 local function RefreshDetail()
-	local log = ns.GetLog(currentLogId)
+	local log = remoteKeeper and ns.GetRemoteLog(remoteKeeper) or ns.GetLog(currentLogId)
 	if not log then
-		ShowView("home")
+		ShowView(remoteKeeper and "remote" or "home")
 		return
 	end
 	local p = FindPlayer(log, currentPlayer)
@@ -920,6 +970,75 @@ confirmCancel:SetScript("OnClick", function()
 	confirm:Hide()
 end)
 
+-- Remote: shared logs discovered on the group channel, viewed read-only.
+local remote = NewView()
+local remoteBack = CreateFrame("Button", nil, remote, "UIPanelButtonTemplate")
+remoteBack:SetSize(70, 22)
+remoteBack:SetPoint("TOPRIGHT", 0, 0)
+remoteBack:SetText("Back")
+remoteBack:SetScript("OnClick", function()
+	ShowView("home")
+end)
+local remoteRescan = CreateFrame("Button", nil, remote, "UIPanelButtonTemplate")
+remoteRescan:SetSize(90, 22)
+remoteRescan:SetPoint("RIGHT", remoteBack, "LEFT", -8, 0)
+remoteRescan:SetText("Rescan")
+local remoteStatus = remote:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+remoteStatus:SetPoint("CENTER", 0, 20)
+remoteStatus:SetWidth(420)
+remoteStatus:SetJustifyH("CENTER")
+
+local remoteList = CreateScrollList(remote, LOG_ROW_H,
+	function(content)
+		local row = CreateFrame("Button", nil, content)
+		row:SetHighlightTexture("Interface/QuestUI/UI-QuestTitleHighlight")
+		row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		row.name:SetPoint("TOPLEFT", 6, -4)
+		row.meta = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		row.meta:SetPoint("BOTTOMLEFT", 6, 4)
+		row:SetScript("OnClick", function(self)
+			local d = self.entry
+			pendingRequest = ns.NameKey(d.keeper)
+			ns.RequestLog(d.keeper)
+			remoteStatus:SetText("Loading " .. d.keeper .. "'s log...")
+		end)
+		return row
+	end,
+	function(row, entry)
+		row.name:SetText(entry.keeper .. "  -  " .. entry.name)
+		row.meta:SetText(string.format("%d players   -   %d items", entry.players, entry.items))
+	end)
+remoteList.frame:SetPoint("TOPLEFT", 0, -30)
+remoteList.frame:SetPoint("BOTTOMRIGHT", 0, -10)
+
+local scanStarted = 0
+
+local function RefreshRemote()
+	local list = ns.GetDiscovered()
+	remoteList.SetData(list)
+	if not IsInGroup() then
+		remoteStatus:SetText("You must be in a party or raid.")
+	elseif #list > 0 then
+		remoteStatus:SetText("")
+	elseif GetTime() - scanStarted < 2.5 then
+		remoteStatus:SetText("Scanning...")
+	else
+		remoteStatus:SetText("No shared logs found.\nThe log keeper must press Share in their log.")
+	end
+end
+
+local function DoScan()
+	scanStarted = GetTime()
+	ns.ScanForLogs()
+	RefreshRemote()
+	C_Timer.After(2.6, function()
+		if remote:IsShown() then
+			RefreshRemote()
+		end
+	end)
+end
+remoteRescan:SetScript("OnClick", DoScan)
+
 local views = {
 	home = home,
 	create = create,
@@ -927,6 +1046,7 @@ local views = {
 	log = logView,
 	detail = detail,
 	manage = manage,
+	remote = remote,
 }
 
 ShowView = function(name)
@@ -956,6 +1076,9 @@ ShowView = function(name)
 	elseif name == "manage" then
 		ns.AskGuildRoster()
 		RebuildManage()
+	elseif name == "remote" then
+		title:SetText("Shared Loot Logs")
+		DoScan()
 	end
 end
 
@@ -982,6 +1105,39 @@ ns.OnItemResolved = function()
 	end
 end
 
+ns.OnDiscovered = function()
+	if remote:IsShown() then
+		RefreshRemote()
+	end
+end
+
+ns.OnRemoteLog = function(key)
+	if pendingRequest == key then
+		pendingRequest = nil
+		if ns.GetRemoteLog(key) then
+			remoteKeeper = key
+			ShowView("log")
+		elseif remote:IsShown() then
+			RefreshRemote()
+		end
+	elseif remoteKeeper == key then
+		if not ns.GetRemoteLog(key) then
+			remoteKeeper = nil
+			ShowView("remote")
+		elseif logView:IsShown() then
+			RefreshLogView()
+		elseif detail:IsShown() then
+			RefreshDetail()
+		end
+	end
+end
+
+ns.OnSharingChanged = function()
+	if logView:IsShown() then
+		UpdateShareButton()
+	end
+end
+
 -- Alt-click an item link in chat: open the add dialog pre-filled, with the
 -- looter pre-selected when the link matches a recent loot line.
 hooksecurefunc("SetItemRef", function(link)
@@ -1000,6 +1156,7 @@ hooksecurefunc("SetItemRef", function(link)
 	if not currentLogId or not ns.GetLog(currentLogId) then
 		currentLogId = logs[1].id
 	end
+	remoteKeeper = nil
 	main:Show()
 	ShowView("log")
 	OpenAddDialog(nil, itemID)
