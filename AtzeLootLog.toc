@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: AtzeLootLog
+## Notes: Logs the loot you pick up.
+## Author: Atze
+## Version: 0.1.0
+## SavedVariables: AtzeLootLogDB
+
+AtzeLootLog.lua
