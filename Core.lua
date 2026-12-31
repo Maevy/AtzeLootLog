@@ -53,6 +53,50 @@ local function DisplayName(name)
 	return name
 end
 
+function ns.IsSecret(value)
+	if issecret then
+		return issecret(value) and true or false
+	end
+	return false
+end
+
+-- Recent loot chat lines, so an Alt-clicked item link can be matched to its
+-- looter. Chat arguments can be secret on this client; those lines are skipped.
+local recentLoot = {}
+local RECENT_LOOT_MAX = 30
+
+local function OnLootMessage(text, who, guid)
+	if ns.IsSecret(text) or ns.IsSecret(who) or ns.IsSecret(guid) then
+		return
+	end
+	if type(text) ~= "string" then
+		return
+	end
+	local link = text:match("|H(item:[^|]+)|h")
+	local itemID = link and tonumber(link:match("item:(%d+)"))
+	if not itemID then
+		return
+	end
+	recentLoot[#recentLoot + 1] = {
+		time = GetTime(),
+		itemID = itemID,
+		name = type(who) == "string" and DisplayName(who) or nil,
+		guid = type(guid) == "string" and guid or nil,
+	}
+	if #recentLoot > RECENT_LOOT_MAX then
+		table.remove(recentLoot, 1)
+	end
+end
+
+function ns.FindRecentLoot(itemID)
+	for i = #recentLoot, 1, -1 do
+		if recentLoot[i].itemID == itemID then
+			return recentLoot[i]
+		end
+	end
+	return nil
+end
+
 local function InitDB()
 	AtzeLootLogDB = AtzeLootLogDB or {}
 	db = AtzeLootLogDB
@@ -220,7 +264,8 @@ local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("GUILD_ROSTER_UPDATE")
 frame:RegisterEvent("PLAYER_GUILD_UPDATE")
-frame:SetScript("OnEvent", function(_, event)
+frame:RegisterEvent("CHAT_MSG_LOOT")
+frame:SetScript("OnEvent", function(_, event, ...)
 	if event == "PLAYER_LOGIN" then
 		InitDB()
 		ns.AskGuildRoster()
@@ -231,6 +276,9 @@ frame:SetScript("OnEvent", function(_, event)
 		if ns.OnGuildRosterUpdate then
 			ns.OnGuildRosterUpdate()
 		end
+	elseif event == "CHAT_MSG_LOOT" then
+		local text, who = ...
+		OnLootMessage(text, who, (select(12, ...)))
 	end
 end)
 
