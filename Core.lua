@@ -28,7 +28,7 @@ end
 -- Characters on Forever have a first and a last name, spelled "First Last" or
 -- "First-Last" depending on the API path, possibly with a realm after another
 -- hyphen. Key by the lowercased first two words; display as "First Last".
-local function NameKey(name)
+function ns.NameKey(name)
 	if type(name) ~= "string" then
 		return nil
 	end
@@ -140,6 +140,31 @@ function ns.RemoveEntry(log, playerName, index)
 	end
 end
 
+function ns.AddPlayer(log, member)
+	local key = ns.NameKey(member.name)
+	for _, p in ipairs(log.players) do
+		if ns.NameKey(p.name) == key then
+			return false
+		end
+	end
+	log.players[#log.players + 1] = { name = member.name, class = member.class }
+	table.sort(log.players, function(a, b)
+		return a.name < b.name
+	end)
+	return true
+end
+
+-- Removing a player also removes their logged items.
+function ns.RemovePlayer(log, playerName)
+	for i, p in ipairs(log.players) do
+		if p.name == playerName then
+			table.remove(log.players, i)
+			break
+		end
+	end
+	log.items[playerName] = nil
+end
+
 function ns.ResolveItem(itemID, callback)
 	local item = Item:CreateFromItemID(itemID)
 	item:ContinueOnItemLoad(function()
@@ -175,7 +200,7 @@ function ns.GetGuildMembers()
 	for i = 1, total do
 		local info = Readable(getInfo, i)
 		local name = info and info[1]
-		local key = type(name) == "string" and NameKey(name) or nil
+		local key = type(name) == "string" and ns.NameKey(name) or nil
 		if key and not seen[key] then
 			seen[key] = true
 			members[#members + 1] = {
